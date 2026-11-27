@@ -6,7 +6,8 @@ import { EgressPolicies } from './egress-policies.js';
  * gets `eve-ingress` (the project's own env namespaces and runners, any pod)
  * and one `eve-ingress-svc-<service>` per service the ingress controller
  * routes to or app-link consumers call (those callers, that service's pods
- * and port), from the database and the env's manifest. Under audit and
+ * and port), and `eve-ingress-acme` (the ingress controller to cert-manager's
+ * HTTP-01 solver pods), from the database and the env's manifest. Under audit and
  * legacy Eve writes none, so a project's own ingress policies are never
  * widened, and audit records what strict would write. The egress sync and
  * the ingress sync each delete only their own policies.
@@ -168,7 +169,7 @@ describe('env namespaces: network.ingress_isolation', () => {
     const cluster = fakeCluster([PROD.namespace, 'eve-runners', 'eve']);
     await egressFor(cluster).applyEnv(PROD);
 
-    expect(cluster.names(PROD.namespace)).toEqual(['eve-ingress', 'eve-ingress-svc-api', 'eve-ingress-svc-web']);
+    expect(cluster.names(PROD.namespace)).toEqual(['eve-ingress', 'eve-ingress-acme', 'eve-ingress-svc-api', 'eve-ingress-svc-web']);
     const from = cluster.get(PROD.namespace, 'eve-ingress')!.spec.ingress[0].from;
     expect(from).toEqual(expect.arrayContaining([
       nsPeer('eve-acme-shop-prod'), nsPeer('eve-acme-shop-staging'), runnerPeer('eve-runners', SHOP), runnerPeer('eve', SHOP),
@@ -192,6 +193,12 @@ describe('env namespaces: network.ingress_isolation', () => {
       policyTypes: ['Ingress'],
       ingress: [{ from: [CONTROLLER], ports: [{ protocol: 'TCP', port: 3000 }] }],
     });
+    // And cert-manager's HTTP-01 solver pods on the solver's port, so the env's certificates issue and renew.
+    expect(cluster.get(PROD.namespace, 'eve-ingress-acme')!.spec).toEqual({
+      podSelector: { matchLabels: { 'acme.cert-manager.io/http01-solver': 'true' } },
+      policyTypes: ['Ingress'],
+      ingress: [{ from: [CONTROLLER], ports: [{ protocol: 'TCP', port: 8089 }] }],
+    });
     // A revoked grant, and another env of the consumer, count for nothing.
     const all = JSON.stringify([...cluster.store.values()]);
     expect(all).not.toContain('eve-acme-other-prod');
@@ -210,7 +217,7 @@ describe('env namespaces: network.ingress_isolation', () => {
 
     // The shop's staging env is not that producer env: the portal may not call it.
     await egressFor(cluster).applyEnv({ id: 'env_staging', projectId: SHOP, name: 'staging', namespace: 'eve-acme-shop-staging' });
-    expect(cluster.names('eve-acme-shop-staging')).toEqual(['eve-ingress', 'eve-ingress-svc-web']);
+    expect(cluster.names('eve-acme-shop-staging')).toEqual(['eve-ingress', 'eve-ingress-acme', 'eve-ingress-svc-web']);
     const staging = JSON.stringify(cluster.get('eve-acme-shop-staging', 'eve-ingress')!.spec);
     expect(staging).not.toContain('eve-acme-portal');
     expect(staging).not.toContain(PORTAL);
@@ -230,7 +237,7 @@ describe('env namespaces: network.ingress_isolation', () => {
       projectId: SHOP,
       governing: 'project',
       detail: expect.objectContaining({
-        scope: 'env', env: 'prod', enforced: false, policies: 'eve-ingress-svc-api,eve-ingress-svc-web,eve-ingress',
+        scope: 'env', env: 'prod', enforced: false, policies: 'eve-ingress-svc-api,eve-ingress-svc-web,eve-ingress-acme,eve-ingress',
       }),
     }));
   });
@@ -249,12 +256,12 @@ describe('env namespaces: network.ingress_isolation', () => {
     for (const next of ['audit', 'legacy'] as const) {
       db.profiles.set(SHOP, { 'network.ingress_isolation': 'strict' });
       await egress.applyEnv(PROD);
-      expect(cluster.names(PROD.namespace)).toEqual(['auth-from-web-only', 'eve-ingress', 'eve-ingress-svc-api', 'eve-ingress-svc-web']);
+      expect(cluster.names(PROD.namespace)).toEqual(['auth-from-web-only', 'eve-ingress', 'eve-ingress-acme', 'eve-ingress-svc-api', 'eve-ingress-svc-web']);
 
       db.profiles.set(SHOP, { 'network.ingress_isolation': next });
       const synced = await egress.applyEnv(PROD);
       expect(cluster.names(PROD.namespace), next).toEqual(['auth-from-web-only']);
-      expect(synced.removed.sort(), next).toEqual(['eve-ingress', 'eve-ingress-svc-api', 'eve-ingress-svc-web']);
+      expect(synced.removed.sort(), next).toEqual(['eve-ingress', 'eve-ingress-acme', 'eve-ingress-svc-api', 'eve-ingress-svc-web']);
     }
   });
 
@@ -264,11 +271,11 @@ describe('env namespaces: network.ingress_isolation', () => {
     const egress = egressFor(cluster);
     await egress.applyEnv(PROD);
     expect(cluster.names(PROD.namespace)).toEqual([
-      'eve-egress', 'eve-egress-metadata', 'eve-ingress', 'eve-ingress-svc-api', 'eve-ingress-svc-web',
+      'eve-egress', 'eve-egress-metadata', 'eve-ingress', 'eve-ingress-acme', 'eve-ingress-svc-api', 'eve-ingress-svc-web',
     ]);
 
     db.profiles.set(SHOP, { 'network.ingress_isolation': 'strict', 'egress.default_deny': 'legacy' });
     await egress.applyEnv(PROD);
-    expect(cluster.names(PROD.namespace)).toEqual(['eve-ingress', 'eve-ingress-svc-api', 'eve-ingress-svc-web']);
+    expect(cluster.names(PROD.namespace)).toEqual(['eve-ingress', 'eve-ingress-acme', 'eve-ingress-svc-api', 'eve-ingress-svc-web']);
   });
 });
