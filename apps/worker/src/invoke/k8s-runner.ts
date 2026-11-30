@@ -1,8 +1,9 @@
 /**
- * Plain runner pods through kubectl: the backend used when no SandboxClaim
- * backend is available. The pod comes from the one shared builder
- * (`buildRunnerPod`), so it carries no platform credential and starts the
- * runner entrypoint.
+ * Plain runner pods: the backend used when no SandboxClaim backend is
+ * available, created and followed through the API (runner-kube.ts). The pod
+ * comes from the one shared builder (`buildRunnerPod`), so it carries no
+ * platform credential and starts the runner entrypoint. `execKubectl` stays
+ * for the calls off a job's start path (templates, builders).
  */
 
 import { setTimeout as delay } from 'node:timers/promises';
@@ -11,11 +12,15 @@ import { createHash } from 'crypto';
 import { existsSync } from 'node:fs';
 import {
   buildRunnerPod,
+  podWait,
   serviceHelperEnv,
+  type PodLike,
+  type PodWait,
   type RunnerResources,
   type RunnerRuntime,
 } from '@eve/shared';
 import type { RunnerPodBackend } from './runner-dispatch.js';
+import { parseDurationMs, runnerKube } from './runner-kube.js';
 
 const DEFAULT_NAMESPACE = 'eve';
 const DEFAULT_WORKSPACE_SIZE = '10Gi';
@@ -131,7 +136,7 @@ export interface RunnerPodPlan {
   labels?: Record<string, string>;
   /** The workspace: a claim per attempt (default), or a pod-local emptyDir. */
   workspace?: 'pvc' | 'emptyDir';
-  /** Workspace claim size (default EVE_K8S_WORKSPACE_SIZE). */
+  /** Workspace size: the claim's (default EVE_K8S_WORKSPACE_SIZE), or an emptyDir's limit (default 10Gi). */
   workspaceSize?: string;
   /** Runtime class and its scheduling (instance setting runner.runtime_class). */
   runtime?: RunnerRuntime;
@@ -173,7 +178,7 @@ export function buildRunnerManifests(
     labels,
     annotations,
     inboundKeySha256,
-    workspace: plan.workspace === 'emptyDir' ? { kind: 'emptyDir', sizeLimit: '10Gi' } : { kind: 'pvc', claimName: pvcName },
+    workspace: plan.workspace === 'emptyDir' ? { kind: 'emptyDir', sizeLimit: plan.workspaceSize ?? '10Gi' } : { kind: 'pvc', claimName: pvcName },
     orgFs: plan.orgFs ?? null,
     runtime: plan.runtime,
     toolchains: invocation.toolchains ?? [],
@@ -201,84 +206,163 @@ export function readToolchainInitStatuses(statuses: InitStatus[], toolchains: re
   return imageIds;
 }
 
-export function parseDurationMs(value: string, name: string): number {
-  const duration = /^(\d+)(ms|s|m)$/.exec(value);
-  if (!duration) throw new Error(`Invalid ${name}: ${value}`);
-  return Number(duration[1]) * (duration[2] === 'm' ? 60_000 : duration[2] === 's' ? 1_000 : 1);
-}
-
-type PodStatus = {
-  status?: {
-    phase?: string;
-    podIP?: string;
-    conditions?: { type: string; status: string }[];
-    initContainerStatuses?: InitStatus[];
-  };
-};
+export { parseDurationMs } from './runner-kube.js';
 
 export type PodCreatedMeta = { runtime: string; pod_name: string; namespace: string; backend?: string; claim?: string; fallback?: string; toolchains?: Record<string, unknown> };
 
-/** A plain runner pod (with its workspace claim), managed through kubectl. */
+/** What a backend's start learned: the pod as it was when Ready, and when each step happened. */
+export interface RunnerPodStartup {
+  backend: 'pod' | 'sandbox';
+  pod: PodLike | null;
+  createRequested: number;
+  created?: number;
+  readySeen: number;
+  fallback?: string;
+}
+
+/** The orchestrator fails an attempt that has not started this long after its claim (EVE_ORCH_ATTEMPT_INIT_TIMEOUT_SECONDS). */
+const INIT_WATCHDOG_SECONDS = 300;
+
+/**
+ * How long the worker waits for a runner pod to become ready:
+ * EVE_K8S_POD_READY_TIMEOUT (default 4m), held 30 s under the orchestrator's
+ * init watchdog, so a pod that never becomes ready fails with its own reason
+ * (unschedulable, pulling, a bad image) rather than the watchdog's.
+ */
+export function podReadyTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const wanted = parseDurationMs(env.EVE_K8S_POD_READY_TIMEOUT ?? '4m', 'EVE_K8S_POD_READY_TIMEOUT');
+  const watchdog = Number.parseInt(env.EVE_ORCH_ATTEMPT_INIT_TIMEOUT_SECONDS ?? '', 10);
+  const ceiling = ((Number.isFinite(watchdog) && watchdog > 60 ? watchdog : INIT_WATCHDOG_SECONDS) - 30) * 1000;
+  return Math.min(wanted, ceiling);
+}
+
+/** A runner pod that will not become ready: the attempt fails with this, at once or at the ready timeout. */
+export class RunnerPodNotReady extends Error {
+  constructor(readonly podName: string, readonly wait: PodWait, waitedMs: number, timedOut: boolean) {
+    super(timedOut
+      ? `runner_pod_not_ready: runner pod ${podName} was not ready within ${Math.round(waitedMs / 1000)}s: ${wait.reason}`
+      : `runner_pod_not_ready: runner pod ${podName} cannot start: ${wait.reason}`);
+    this.name = 'RunnerPodNotReady';
+  }
+}
+
+/**
+ * Wait for a runner pod to be Ready with an IP, reading it every
+ * EVE_K8S_POD_POLL_MS (default 250). Fails at once when the pod cannot start
+ * (podWait's terminal reasons, a failed toolchain init container), and at the
+ * ready timeout otherwise, with the last reason it was not ready. Each new
+ * reason is passed to onWaiting.
+ */
+export async function waitForRunnerPod(opts: {
+  namespace: string;
+  podName: string;
+  toolchains?: readonly string[];
+  signal?: AbortSignal;
+  onWaiting?: (wait: PodWait) => Promise<void> | void;
+}): Promise<PodLike & { status: { podIP: string } }> {
+  const kube = runnerKube();
+  const timeoutMs = podReadyTimeoutMs();
+  const pollMs = Number.parseInt(process.env.EVE_K8S_POD_POLL_MS ?? '250', 10);
+  const started = Date.now();
+  let last: PodWait = { stage: 'unscheduled', reason: 'waiting for the pod to appear', terminal: false };
+  for (;;) {
+    opts.signal?.throwIfAborted();
+    let pod: PodLike | null | undefined;
+    try {
+      pod = await kube.readPod(opts.namespace, opts.podName, opts.signal);
+    } catch (err) {
+      if (opts.signal?.aborted) throw err;
+      // A passing API error: try again until the deadline, and say so if it lasts.
+      pod = undefined;
+      last = { stage: last.stage, reason: `cannot read the pod: ${err instanceof Error ? err.message : String(err)}`, terminal: false };
+    }
+    if (pod === null) {
+      // Created, then gone: deleted, or its node was reclaimed. It will not become ready.
+      throw new RunnerPodNotReady(opts.podName, { stage: 'ended', reason: 'the pod was deleted before it was ready (its node may have been reclaimed)', terminal: true }, Date.now() - started, false);
+    }
+    if (pod) {
+      readToolchainInitStatuses((pod.status?.initContainerStatuses ?? []) as InitStatus[], opts.toolchains ?? []);
+      const wait = podWait(pod);
+      if (wait.stage === 'ready') return pod as PodLike & { status: { podIP: string } };
+      if (wait.terminal) throw new RunnerPodNotReady(opts.podName, wait, Date.now() - started, false);
+      if (wait.reason !== last.reason) {
+        last = wait;
+        await Promise.resolve(opts.onWaiting?.(wait)).catch(() => undefined);
+      }
+    }
+    if (Date.now() - started >= timeoutMs) throw new RunnerPodNotReady(opts.podName, last, Date.now() - started, true);
+    await delay(pollMs, undefined, { signal: opts.signal });
+  }
+}
+
+/** A plain runner pod (with its workspace claim, when it has one), created and removed through the API. */
 export function createPlainPodBackend(opts: {
   submit: { job_id: string; attempt_id: string };
   plan: RunnerPodPlan;
   inboundKeySha256: string;
   namespace?: string;
   onPodCreated?: (meta: PodCreatedMeta) => Promise<void>;
+  onWaiting?: (wait: PodWait) => Promise<void> | void;
+  fallback?: string;
 }): RunnerPodBackend {
   const namespace = opts.namespace ?? process.env.EVE_K8S_NAMESPACE ?? DEFAULT_NAMESPACE;
   const usesClaim = opts.plan.workspace !== 'emptyDir';
   const { podName, pvcName } = runnerResourceNames(opts.submit.attempt_id);
   const toolchains = [...new Set(opts.plan.toolchains ?? [])];
   const invocation = { jobId: opts.submit.job_id, attemptId: opts.submit.attempt_id, toolchains, appClis: opts.plan.appClis };
+  const kube = () => runnerKube();
 
   return {
     async start(signal) {
       signal?.throwIfAborted();
-      const manifest = buildRunnerManifests(invocation, namespace, pvcName, podName, opts.plan.resources, opts.inboundKeySha256, opts.plan);
-      const applied = await execKubectl(['apply', '-f', '-'], manifest, signal);
-      if (applied.exitCode !== 0) throw new Error(`Failed to create runner pod: ${applied.stderr || applied.stdout}`);
-      await opts.onPodCreated?.({ runtime: 'k8s', backend: 'pod', pod_name: podName, namespace });
-
-      const timeoutMs = parseDurationMs(process.env.EVE_K8S_POD_READY_TIMEOUT ?? '60s', 'EVE_K8S_POD_READY_TIMEOUT');
-      const started = Date.now();
-      while (Date.now() - started < timeoutMs) {
-        const result = await execKubectl(['get', 'pod', podName, `--namespace=${namespace}`, '-o', 'json'], undefined, signal);
-        if (result.exitCode !== 0) throw new Error(`Failed to inspect runner pod: ${result.stderr || result.stdout}`);
-        const pod = JSON.parse(result.stdout) as PodStatus;
-        const imageIds = readToolchainInitStatuses(pod.status?.initContainerStatuses ?? [], toolchains);
-        if (pod.status?.conditions?.some((c) => c.type === 'Ready' && c.status === 'True') && pod.status.podIP) {
-          if (toolchains.length > 0) {
-            const missing = toolchains.find((tc) => !imageIds[tc]);
-            if (missing) throw new Error(`toolchain_unavailable: ${missing} init imageID is missing from ready pod ${podName}`);
-            await opts.onPodCreated?.({ runtime: 'k8s', backend: 'pod', pod_name: podName, namespace,
-              toolchains: { requested: toolchains, resolved: toolchains, image_ids: imageIds } });
-          }
-          return { ip: pod.status.podIP, podName, namespace };
-        }
-        await delay(1000, undefined, { signal });
+      const manifest = JSON.parse(buildRunnerManifests(invocation, namespace, pvcName, podName, opts.plan.resources, opts.inboundKeySha256, opts.plan)) as { items: Array<Record<string, unknown> & { kind: string }> };
+      const createRequested = Date.now();
+      for (const item of manifest.items) {
+        if (item.kind === 'PersistentVolumeClaim') await kube().createPvc(namespace, item);
+        else await kube().createPod(namespace, item);
       }
-      throw new Error(`Runner pod ${podName} did not become ready within ${timeoutMs}ms`);
+      const created = Date.now();
+      await opts.onPodCreated?.({ runtime: 'k8s', backend: 'pod', pod_name: podName, namespace, ...(opts.fallback ? { fallback: opts.fallback } : {}) });
+
+      const pod = await waitForRunnerPod({ namespace, podName, toolchains, signal, onWaiting: opts.onWaiting });
+      const readySeen = Date.now();
+      if (toolchains.length > 0) {
+        const imageIds = readToolchainInitStatuses((pod.status?.initContainerStatuses ?? []) as InitStatus[], toolchains);
+        const missing = toolchains.find((tc) => !imageIds[tc]);
+        if (missing) throw new Error(`toolchain_unavailable: ${missing} init imageID is missing from ready pod ${podName}`);
+        await opts.onPodCreated?.({ runtime: 'k8s', backend: 'pod', pod_name: podName, namespace,
+          toolchains: { requested: toolchains, resolved: toolchains, image_ids: imageIds } });
+      }
+      return {
+        ip: pod.status.podIP,
+        podName,
+        namespace,
+        startup: { backend: 'pod', pod, createRequested, created, readySeen, ...(opts.fallback ? { fallback: opts.fallback } : {}) },
+      };
     },
 
     async podEnded() {
-      const result = await execKubectl(['get', 'pod', podName, `--namespace=${namespace}`, '-o', 'json']);
-      if (result.exitCode !== 0) return /not ?found/i.test(result.stderr);
-      const phase = (JSON.parse(result.stdout) as PodStatus).status?.phase;
-      return phase === 'Succeeded' || phase === 'Failed';
+      // An API error is not an answer: keep polling (a control-plane blip must not end a running job).
+      let pod: PodLike | null;
+      try {
+        pod = await kube().readPod(namespace, podName);
+      } catch (err) {
+        console.warn(`[runner] could not read pod ${podName}, polling on: ${err instanceof Error ? err.message : String(err)}`);
+        return false;
+      }
+      const phase = pod?.status?.phase;
+      return !pod || phase === 'Succeeded' || phase === 'Failed';
     },
 
     async stop(cancelled) {
       try {
-        const result = await execKubectl(['delete', 'pod', podName, `--namespace=${namespace}`, '--ignore-not-found=true', '--wait=false',
-          ...(cancelled ? ['--grace-period=5'] : [])]);
-        if (result.exitCode !== 0) throw new Error(result.stderr || result.stdout);
+        await kube().deletePod(namespace, podName, cancelled ? 5 : undefined);
       } catch (err) {
         console.error(`Failed to delete pod ${podName}: ${err instanceof Error ? err.message : err}`);
       }
       if (!usesClaim) return;
       try {
-        await execKubectl(['delete', 'pvc', pvcName, `--namespace=${namespace}`, '--ignore-not-found=true', '--wait=false']);
+        await kube().deletePvc(namespace, pvcName);
       } catch (err) {
         console.error(`Failed to delete PVC ${pvcName}: ${err instanceof Error ? err.message : err}`);
       }

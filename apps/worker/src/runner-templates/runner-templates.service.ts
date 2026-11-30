@@ -81,7 +81,6 @@ export class RunnerTemplatesService implements OnApplicationBootstrap {
     const objects = renderRunnerTemplates({
       namespace, image, runtimeClass, runtimeOptOut: optOut, warmPools, isolation: resolveRunnerPodIsolation(),
       // The heavy class's workspace claim, as a heavy plain pod's.
-      heavyWorkspaceSize: process.env.EVE_K8S_WORKSPACE_SIZE || undefined,
       poolKeySha256: poolKey.sha256,
     });
     const applied = await execKubectl(['apply', '-f', '-'], JSON.stringify({ apiVersion: 'v1', kind: 'List', items: objects }));

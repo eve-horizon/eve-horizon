@@ -59,13 +59,15 @@ export function runnerTemplateName(cls: RunnerClass): string {
 
 /**
  * A job's class: `chat` for chat jobs, `heavy` for a job that needs more
- * than the standard pod (a resource class with Kubernetes sizing, from the
- * job's hints or the manifest's defaults, or toolchains or app CLIs copied
- * in by init containers), `job` for the rest. Heavy comes only from those
- * inputs, which the manifest and the instance's resource classes govern (and
- * budgets charge). `hints.runner_class` may name a lighter class (classes run
- * chat, job, heavy, lightest first), never a heavier one: asking for it
- * gains no resources or workspace volume.
+ * than the standard pod (a resource class the job's hints or the manifest's
+ * defaults name explicitly, when it carries Kubernetes sizing; or toolchains
+ * or app CLIs copied in by init containers), `job` for the rest. The
+ * instance's fallback resource class is for billing only: it never makes a
+ * job heavy (`resourceOverride` is set only for an explicitly named class).
+ * Heavy comes only from those inputs, which the manifest and the instance's
+ * resource classes govern (and budgets charge). `hints.runner_class` may name
+ * a lighter class (classes run chat, job, heavy, lightest first), never a
+ * heavier one: asking for it gains no resources.
  */
 export function selectRunnerClass(job: {
   labels?: string[] | null;
@@ -115,6 +117,23 @@ export function runnerClassResources(cls: RunnerClass): RunnerResources | undefi
 }
 
 export const HEAVY_WORKSPACE_SIZE = '20Gi';
+export const STANDARD_WORKSPACE_SIZE = '10Gi';
+
+export type RunnerWorkspace = { kind: 'emptyDir'; sizeLimit: string } | { kind: 'pvc'; size: string };
+
+/**
+ * A class's workspace. Every class works in a pod-local `emptyDir`, so a pod
+ * waits on no disk to be created and attached: heavy's is capped at
+ * `EVE_K8S_WORKSPACE_SIZE` (default 20Gi), the others at 10Gi. With
+ * `EVE_K8S_RUNNER_WORKSPACE=pvc` on the worker, heavy instead gets a claim of
+ * that size per attempt (slower to start: a cloud disk is provisioned and
+ * attached first).
+ */
+export function runnerWorkspace(cls: RunnerClass, env: NodeJS.ProcessEnv = process.env): RunnerWorkspace {
+  if (cls !== 'heavy') return { kind: 'emptyDir', sizeLimit: STANDARD_WORKSPACE_SIZE };
+  const size = env.EVE_K8S_WORKSPACE_SIZE?.trim() || HEAVY_WORKSPACE_SIZE;
+  return env.EVE_K8S_RUNNER_WORKSPACE?.trim() === 'pvc' ? { kind: 'pvc', size } : { kind: 'emptyDir', sizeLimit: size };
+}
 
 export interface RunnerTemplateOptions {
   namespace: string;
@@ -125,7 +144,8 @@ export interface RunnerTemplateOptions {
   warmPools: Partial<Record<RunnerClass, number>>;
   /** Service account and placement (EVE_RUNNER_* on the worker); no token mount by default. */
   isolation?: RunnerPodIsolation;
-  heavyWorkspaceSize?: string;
+  /** Heavy's workspace (`runnerWorkspace('heavy')` by default). */
+  heavyWorkspace?: RunnerWorkspace;
   /** SHA-256 of the worker's pool key: a warm pod takes only a submit that presents the key. */
   poolKeySha256?: string;
 }
@@ -140,17 +160,18 @@ export function renderRunnerTemplates(opts: RunnerTemplateOptions): Array<Record
   const objects: Array<Record<string, unknown>> = [];
   for (const cls of RUNNER_CLASSES) {
     const runtime = opts.runtimeOptOut?.includes(cls) ? undefined : runnerRuntimeFor(opts.runtimeClass);
-    const heavy = cls === 'heavy';
+    const workspace = cls === 'heavy' ? (opts.heavyWorkspace ?? runnerWorkspace('heavy')) : runnerWorkspace(cls);
+    const pvc = workspace.kind === 'pvc';
     const podSpec = buildRunnerPodSpec({
       image: opts.image,
-      workspace: heavy ? { kind: 'pvc', claimName: 'workspace' } : { kind: 'emptyDir', sizeLimit: '10Gi' },
+      workspace: pvc ? { kind: 'pvc', claimName: 'workspace' } : workspace,
       resources: runnerClassResources(cls),
       isolation: opts.isolation ?? { automountServiceAccountToken: false },
       runtime,
       poolKeySha256: opts.poolKeySha256,
     });
     // The controller adds a volume for each volumeClaimTemplate; the pod only mounts it.
-    if (heavy) podSpec.volumes = (podSpec.volumes as Array<{ name: string }>).filter((v) => v.name !== 'workspace');
+    if (pvc) podSpec.volumes = (podSpec.volumes as Array<{ name: string }>).filter((v) => v.name !== 'workspace');
     const name = runnerTemplateName(cls);
     objects.push({
       apiVersion: SANDBOX_API_VERSION,
@@ -158,10 +179,10 @@ export function renderRunnerTemplates(opts: RunnerTemplateOptions): Array<Record
       metadata: { name, namespace: opts.namespace, labels: { 'app.kubernetes.io/managed-by': 'eve' } },
       spec: {
         podTemplate: { metadata: { labels: runnerClassLabels(cls) }, spec: podSpec },
-        ...(heavy ? {
+        ...(pvc ? {
           volumeClaimTemplates: [{
             metadata: { name: 'workspace' },
-            spec: { accessModes: ['ReadWriteOnce'], resources: { requests: { storage: opts.heavyWorkspaceSize ?? HEAVY_WORKSPACE_SIZE } } },
+            spec: { accessModes: ['ReadWriteOnce'], resources: { requests: { storage: workspace.size } } },
           }],
         } : {}),
         // Eve owns runner egress (a default deny for every runner pod, allows by project label).
@@ -173,7 +194,7 @@ export function renderRunnerTemplates(opts: RunnerTemplateOptions): Array<Record
       kind: 'SandboxWarmPool',
       metadata: { name, namespace: opts.namespace, labels: { 'app.kubernetes.io/managed-by': 'eve' } },
       spec: {
-        replicas: heavy ? 0 : Math.max(0, Math.trunc(opts.warmPools[cls] ?? 0)),
+        replicas: cls === 'heavy' ? 0 : Math.max(0, Math.trunc(opts.warmPools[cls] ?? 0)),
         sandboxTemplateRef: { name },
         updateStrategy: { type: 'Recreate' },
       },

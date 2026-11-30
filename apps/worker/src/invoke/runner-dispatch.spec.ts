@@ -60,7 +60,33 @@ describe('runner dispatch', () => {
     expect(firstResult).toBeGreaterThan(-1);
     expect(podEnd).toBeGreaterThan(firstResult);
     expect(events.at(-1)).toBe('stop');
-    expect(d.submit).toHaveBeenCalledWith('10.0.0.5', submit, 'k', undefined);
+    expect(d.submit).toHaveBeenCalledWith('10.0.0.5', submit, 'k', undefined, expect.objectContaining({ dispatch: expect.any(Number) }));
+  });
+
+  it('reports where the start-up went once the runner has accepted the job, and a failed report costs nothing', async () => {
+    const events: string[] = [];
+    const b = backend(1, events);
+    (b.start as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      events.push('start');
+      return { ip: '10.0.0.5', podName: 'p', namespace: 'eve-runners', startup: { backend: 'sandbox', pod: null, createRequested: 1_010, created: 1_020, readySeen: 1_200 } };
+    });
+    const d = deps(b, [RESULT], events);
+    const submitWithHealth = vi.fn(async (_ip: string, _body: unknown, _key: string, _signal?: AbortSignal, marks?: { health?: number }) => {
+      events.push('submit');
+      if (marks) marks.health = 1_210;
+    });
+    const seen: Array<Record<string, unknown>> = [];
+    const outcome = await runInRunnerPod(submit, { ...d, submit: submitWithHealth }, {
+      inboundKey: 'k', pollMs: 1, dispatchAt: 1_000,
+      onSubmitted: async () => { events.push('submitted'); },
+      onStartup: async (marks, startup) => { events.push('startup'); seen.push({ marks, startup }); throw new Error('database away'); },
+    });
+    expect(outcome.success).toBe(true);
+    expect(events.slice(0, 4)).toEqual(['start', 'submit', 'submitted', 'startup']);
+    expect(seen[0]).toMatchObject({
+      marks: { dispatch: 1_000, createRequested: 1_010, created: 1_020, readySeen: 1_200, health: 1_210, submitted: expect.any(Number) },
+      startup: { backend: 'sandbox' },
+    });
   });
 
   it('fails the attempt when the pod ends with no result', async () => {

@@ -197,20 +197,26 @@ export function buildRunnerPodSpec(opts: RunnerPodOptions): Record<string, any> 
         allowPrivilegeEscalation: false,
         capabilities: { drop: ['ALL'] },
       },
+      // The job class's sizing: small requests, so several runners share a
+      // node without a scale-up, and the limits a default job always had.
+      // Every runner works in pod-local volumes on the node's disk, so it
+      // requests some of that too, and the scheduler counts it.
       resources: {
         requests: {
-          cpu: opts.resources?.requests?.cpu ?? process.env.EVE_K8S_RUNNER_CPU_REQUEST ?? '100m',
-          memory: opts.resources?.requests?.memory ?? process.env.EVE_K8S_RUNNER_MEMORY_REQUEST ?? '256Mi',
+          cpu: opts.resources?.requests?.cpu ?? process.env.EVE_K8S_RUNNER_CPU_REQUEST ?? '250m',
+          memory: opts.resources?.requests?.memory ?? process.env.EVE_K8S_RUNNER_MEMORY_REQUEST ?? '1Gi',
+          'ephemeral-storage': process.env.EVE_K8S_RUNNER_EPHEMERAL_STORAGE_REQUEST ?? '1Gi',
         },
         limits: {
           cpu: opts.resources?.limits?.cpu ?? process.env.EVE_K8S_RUNNER_CPU_LIMIT ?? '2000m',
-          memory: opts.resources?.limits?.memory ?? process.env.EVE_K8S_RUNNER_MEMORY_LIMIT ?? '2Gi',
+          memory: opts.resources?.limits?.memory ?? process.env.EVE_K8S_RUNNER_MEMORY_LIMIT ?? '4Gi',
         },
       },
+      // Probed every second from the start: the worker submits as soon as the pod is Ready.
       readinessProbe: {
         httpGet: { path: '/health', port: RUNNER_PORT },
-        initialDelaySeconds: 1,
-        periodSeconds: 2,
+        initialDelaySeconds: 0,
+        periodSeconds: 1,
         failureThreshold: 30,
       },
       ports: [{ name: 'runner', containerPort: RUNNER_PORT }],

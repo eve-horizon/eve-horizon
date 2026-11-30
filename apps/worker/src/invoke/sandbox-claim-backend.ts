@@ -8,6 +8,11 @@
  * IP the claim reports, never by the sandbox's name: agent-sandbox may name a
  * pod apart from its sandbox (the Sandbox's `agents.x-k8s.io/pod-name`
  * annotation), and v1.0.11 labels a warm pod just after the claim is Ready.
+ *
+ * Every call goes straight to the API (runner-kube.ts). What discovery finds
+ * (the CRDs, a class's pool size, the runner namespace) is kept for five
+ * minutes and then refreshed in the background, so no job waits on it after
+ * the worker's first.
  */
 
 import { setTimeout as delay } from 'node:timers/promises';
@@ -15,15 +20,17 @@ import { createHash } from 'node:crypto';
 import {
   RUNNER_LABELS,
   RUNNER_POOL_KEY_SHA256_ENV,
-  SANDBOX_API_GROUP,
-  SANDBOX_CLAIM_RESOURCE,
+  SANDBOX_API_VERSION,
   buildRunnerSandboxClaim,
   runnerJobLabels,
   runnerTemplateName,
+  type PodLike,
   type RunnerClass,
 } from '@eve/shared';
-import { execKubectl, parseDurationMs } from './k8s-runner.js';
+import { isK8sConflict } from '../deployer/k8s-error.js';
+import type { RunnerPodStartup } from './k8s-runner.js';
 import type { RunnerPodBackend } from './runner-dispatch.js';
+import { parseDurationMs, runnerKube, type ClaimLike } from './runner-kube.js';
 
 /** A claim that is not usable: the caller deletes it and falls back to a plain pod. */
 export class SandboxClaimUnavailable extends Error {
@@ -33,29 +40,60 @@ export class SandboxClaimUnavailable extends Error {
   }
 }
 
-const CRD_CACHE_MS = 5 * 60 * 1000;
+const DISCOVERY_FRESH_MS = 5 * 60 * 1000;
 
 /** Ready=False reasons (agent-sandbox v1.0.11) a claim does not recover from; others are transient. */
 const TERMINAL_CLAIM_REASONS = new Set([
   'TemplateNotFound', 'WarmPoolNotFound', 'InvalidMetadata', 'EnvVarsInjectionRejected',
   'VolumeClaimTemplatesError', 'ClaimExpired', 'SandboxExpired', 'InvalidConfiguration', 'PodFailed',
 ]);
-let crdCache: { present: boolean; at: number } | null = null;
-const poolCache = new Map<string, { size: number | null; at: number }>();
+
+/**
+ * A discovered value: read once, then served from memory, and refreshed in
+ * the background once it is older than DISCOVERY_FRESH_MS (the old value is
+ * served meanwhile). A read that fails (an API error, not an answer) is never
+ * remembered: with nothing remembered yet the caller gets `fallback` and the
+ * next call reads again; with an older value, that value stays. A value
+ * `keep` refuses is not remembered either.
+ */
+class Discovered<T> {
+  private entry: { value: T; at: number } | null = null;
+  private refreshing: Promise<T> | null = null;
+
+  constructor(
+    private readonly read: () => Promise<T>,
+    private readonly fallback: T,
+    private readonly keep: (value: T) => boolean = () => true,
+  ) {}
+
+  async get(): Promise<T> {
+    if (this.entry) {
+      if (Date.now() - this.entry.at >= DISCOVERY_FRESH_MS) void this.refresh().catch(() => undefined);
+      return this.entry.value;
+    }
+    return this.refresh().catch(() => this.fallback);
+  }
+
+  private refresh(): Promise<T> {
+    this.refreshing ??= this.read()
+      .then((value) => {
+        if (this.keep(value)) this.entry = { value, at: Date.now() };
+        return value;
+      })
+      .finally(() => { this.refreshing = null; });
+    return this.refreshing;
+  }
+}
+
+const crdsServed = () => new Discovered(() => runnerKube().groupVersionServed(SANDBOX_API_VERSION), false);
+let crds = crdsServed();
+const pools = new Map<string, Discovered<number | null>>();
+const namespaces = new Map<string, Discovered<boolean | null>>();
 
 /** Whether the agent-sandbox extension CRDs are served (API discovery; needs no RBAC). */
 export async function sandboxCrdsPresent(): Promise<boolean> {
   if (process.env.EVE_SANDBOX_BACKEND === 'off') return false;
-  if (crdCache && Date.now() - crdCache.at < CRD_CACHE_MS) return crdCache.present;
-  let present = false;
-  try {
-    const result = await execKubectl(['api-resources', `--api-group=${SANDBOX_API_GROUP}`, '-o', 'name']);
-    present = result.exitCode === 0 && result.stdout.split(/\s+/).includes(SANDBOX_CLAIM_RESOURCE);
-  } catch {
-    present = false;
-  }
-  crdCache = { present, at: Date.now() };
-  return present;
+  return crds.get();
 }
 
 /**
@@ -65,60 +103,41 @@ export async function sandboxCrdsPresent(): Promise<boolean> {
  */
 export async function sandboxPoolSize(namespace: string, jobClass: RunnerClass): Promise<number | null> {
   const key = `${namespace}/${jobClass}`;
-  const cached = poolCache.get(key);
-  if (cached && Date.now() - cached.at < CRD_CACHE_MS) return cached.size;
-  const result = await execKubectl(['get', 'sandboxwarmpool', runnerTemplateName(jobClass), `--namespace=${namespace}`, '-o', 'json'])
-    .catch(() => ({ exitCode: 1, stdout: '', stderr: '' }));
-  let size: number | null = null;
-  if (result.exitCode === 0) {
-    try {
-      const replicas = (JSON.parse(result.stdout) as { spec?: { replicas?: unknown } }).spec?.replicas;
+  let pool = pools.get(key);
+  if (!pool) {
+    pool = new Discovered(async () => {
+      // Not found (null) is an answer and is remembered; an API error is not.
+      const found = await runnerKube().readCustom<{ spec?: { replicas?: unknown } }>(namespace, 'sandboxwarmpools', runnerTemplateName(jobClass));
+      if (!found) return null;
       // The CRD defaults replicas to 1.
-      size = typeof replicas === 'number' ? replicas : 1;
-    } catch {
-      size = null;
-    }
+      return typeof found.spec?.replicas === 'number' ? found.spec.replicas : 1;
+    }, null);
+    pools.set(key, pool);
   }
-  poolCache.set(key, { size, at: Date.now() });
-  return size;
+  return pool.get();
 }
-
-let namespaceSeen: { namespace: string; at: number } | null = null;
 
 /**
  * Whether the runner namespace exists. Only a NotFound answer counts as
- * missing (any other kubectl failure is left to the pod or claim to report);
- * a namespace seen is remembered for a while.
+ * missing (any other failure is left to the pod or claim to report); only a
+ * namespace seen is remembered.
  */
 export async function runnerNamespaceExists(namespace: string): Promise<boolean> {
-  if (namespaceSeen?.namespace === namespace && Date.now() - namespaceSeen.at < CRD_CACHE_MS) return true;
-  const result = await execKubectl(['get', 'namespace', namespace, '-o', 'name']).catch(() => null);
-  if (result && result.exitCode !== 0 && /NotFound|not found/i.test(result.stderr)) return false;
-  if (result?.exitCode === 0) namespaceSeen = { namespace, at: Date.now() };
-  return true;
+  let seen = namespaces.get(namespace);
+  if (!seen) {
+    seen = new Discovered(() => runnerKube().namespaceExists(namespace), null, (value) => value === true);
+    namespaces.set(namespace, seen);
+  }
+  return (await seen.get()) !== false;
 }
 
 /** Forget cached discovery (tests, and after a reconcile). */
 export function resetSandboxDiscovery(): void {
-  crdCache = null;
-  poolCache.clear();
-  namespaceSeen = null;
+  crds = crdsServed();
+  pools.clear();
+  namespaces.clear();
 }
 
-type PodList = {
-  items?: Array<{
-    metadata?: { name?: string };
-    spec?: { containers?: Array<{ name?: string; env?: Array<{ name?: string; value?: string }> }> };
-    status?: { podIP?: string; podIPs?: Array<{ ip?: string }> };
-  }>;
-};
-
-type ClaimStatus = {
-  status?: {
-    conditions?: Array<{ type: string; status: string; reason?: string; message?: string }>;
-    sandbox?: { name?: string; podIPs?: string[] };
-  };
-};
 
 export function sandboxClaimName(attemptId: string): string {
   const raw = attemptId.toLowerCase().replace(/[^a-z0-9-]/g, '-');
@@ -137,6 +156,7 @@ export function createSandboxClaimBackend(opts: {
 }): RunnerPodBackend & { claimName: string } {
   const claimName = sandboxClaimName(opts.submit.attempt_id);
   const attemptLabel = runnerJobLabels({ projectId: opts.submit.project_id, attemptId: opts.submit.attempt_id, jobClass: opts.jobClass })[RUNNER_LABELS.attemptId];
+  const kube = () => runnerKube();
   let podName: string | null = null;
 
   /**
@@ -144,11 +164,12 @@ export function createSandboxClaimBackend(opts: {
    * has labelled it. A pod whose template carried another pool key (one
    * warmed before the key changed, not yet replaced) is not usable.
    */
-  async function claimedPodName(ip: string, signal?: AbortSignal): Promise<string | null> {
-    const result = await execKubectl(['get', 'pods', '-l', `${RUNNER_LABELS.attemptId}=${attemptLabel}`, `--namespace=${opts.namespace}`, '-o', 'json'], undefined, signal);
-    if (result.exitCode !== 0) return null;
-    const pod = ((JSON.parse(result.stdout || '{}') as PodList).items ?? [])
-      .find((item) => item.status?.podIP === ip || item.status?.podIPs?.some((entry) => entry.ip === ip));
+  async function claimedPod(ip: string, signal?: AbortSignal): Promise<PodLike | null> {
+    const pods = await kube().listPods(opts.namespace, `${RUNNER_LABELS.attemptId}=${attemptLabel}`, signal).catch((err) => {
+      if (signal?.aborted) throw err;
+      return [] as PodLike[];
+    });
+    const pod = (pods as PodLike[]).find((item) => item.status?.podIP === ip || item.status?.podIPs?.some((entry) => entry.ip === ip));
     if (!pod?.metadata?.name) return null;
     if (opts.poolKeySha256) {
       const runner = pod.spec?.containers?.find((container) => container.name === 'runner') ?? pod.spec?.containers?.[0];
@@ -157,10 +178,10 @@ export function createSandboxClaimBackend(opts: {
         throw new SandboxClaimUnavailable(`SandboxClaim ${claimName} got pod ${pod.metadata.name} from a template with another pool key`);
       }
     }
-    return pod.metadata.name;
+    return pod;
   }
   const claimTimeoutMs = parseDurationMs(process.env.EVE_SANDBOX_CLAIM_TIMEOUT ?? '10s', 'EVE_SANDBOX_CLAIM_TIMEOUT');
-  const pollMs = parseInt(process.env.EVE_SANDBOX_CLAIM_POLL_MS ?? '250', 10);
+  const pollMs = parseInt(process.env.EVE_SANDBOX_CLAIM_POLL_MS ?? '100', 10);
 
   return {
     claimName,
@@ -175,25 +196,41 @@ export function createSandboxClaimBackend(opts: {
         jobId: opts.submit.job_id,
         timeoutSeconds: opts.timeoutSeconds,
       });
-      const applied = await execKubectl(['apply', '-f', '-'], JSON.stringify(claim), signal);
-      if (applied.exitCode !== 0) throw new SandboxClaimUnavailable(`SandboxClaim ${claimName} was not created: ${applied.stderr || applied.stdout}`);
+      const createRequested = Date.now();
+      try {
+        await kube().createCustom(opts.namespace, 'sandboxclaims', claim);
+      } catch (err) {
+        // This attempt's claim already exists (a retried dispatch): follow it.
+        if (!isK8sConflict(err)) {
+          throw new SandboxClaimUnavailable(`SandboxClaim ${claimName} was not created: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      const created = Date.now();
 
-      const started = Date.now();
-      while (Date.now() - started < claimTimeoutMs) {
-        const result = await execKubectl(['get', 'sandboxclaim', claimName, `--namespace=${opts.namespace}`, '-o', 'json'], undefined, signal);
-        if (result.exitCode === 0) {
-          const status = (JSON.parse(result.stdout || '{}') as ClaimStatus).status;
-          const ready = status?.conditions?.find((c) => c.type === 'Ready');
-          if (ready?.status === 'False' && ready.reason && TERMINAL_CLAIM_REASONS.has(ready.reason)) {
-            throw new SandboxClaimUnavailable(`SandboxClaim ${claimName} failed: ${ready.reason}${ready.message ? ` (${ready.message})` : ''}`);
-          }
-          const ip = status?.sandbox?.podIPs?.[0];
-          const name = ready?.status === 'True' && ip ? await claimedPodName(ip, signal) : null;
-          if (ip && name) {
-            podName = name;
-            await opts.onPodCreated?.({ runtime: 'k8s', backend: 'sandbox', pod_name: name, namespace: opts.namespace, claim: claimName });
-            return { ip, podName: name, namespace: opts.namespace };
-          }
+      while (Date.now() - createRequested < claimTimeoutMs) {
+        const found = await kube().readCustom<ClaimLike>(opts.namespace, 'sandboxclaims', claimName, signal).catch((err) => {
+          if (signal?.aborted) throw err;
+          return null;
+        });
+        const status = found?.status;
+        const ready = status?.conditions?.find((c) => c.type === 'Ready');
+        if (ready?.status === 'False' && ready.reason && TERMINAL_CLAIM_REASONS.has(ready.reason)) {
+          throw new SandboxClaimUnavailable(`SandboxClaim ${claimName} failed: ${ready.reason}${ready.message ? ` (${ready.message})` : ''}`);
+        }
+        const ip = status?.sandbox?.podIPs?.[0];
+        const pod = ready?.status === 'True' && ip ? await claimedPod(ip, signal) : null;
+        if (ip && pod?.metadata?.name) {
+          podName = pod.metadata.name;
+          const readySeen = Date.now();
+          await opts.onPodCreated?.({ runtime: 'k8s', backend: 'sandbox', pod_name: podName, namespace: opts.namespace, claim: claimName });
+          const startup: RunnerPodStartup = {
+            backend: 'sandbox',
+            pod: { ...pod, metadata: { ...pod.metadata, namespace: opts.namespace } },
+            createRequested,
+            created,
+            readySeen,
+          };
+          return { ip, podName, namespace: opts.namespace, startup };
         }
         await delay(pollMs, undefined, { signal });
       }
@@ -201,21 +238,24 @@ export function createSandboxClaimBackend(opts: {
     },
 
     async podEnded() {
-      if (podName) {
-        const pod = await execKubectl(['get', 'pod', podName, `--namespace=${opts.namespace}`, '-o', 'json']);
-        if (pod.exitCode !== 0) return /not ?found/i.test(pod.stderr);
-        const phase = (JSON.parse(pod.stdout) as { status?: { phase?: string } }).status?.phase;
-        return phase === 'Succeeded' || phase === 'Failed';
+      // An API error is not an answer: keep polling (a control-plane blip must not end a running job).
+      try {
+        if (podName) {
+          const pod = await kube().readPod(opts.namespace, podName);
+          const phase = pod?.status?.phase;
+          return !pod || phase === 'Succeeded' || phase === 'Failed';
+        }
+        return (await kube().readCustom(opts.namespace, 'sandboxclaims', claimName)) === null;
+      } catch (err) {
+        console.warn(`[runner] could not read ${podName ? `pod ${podName}` : `claim ${claimName}`}, polling on: ${err instanceof Error ? err.message : String(err)}`);
+        return false;
       }
-      const claim = await execKubectl(['get', 'sandboxclaim', claimName, `--namespace=${opts.namespace}`, '-o', 'name']);
-      return claim.exitCode !== 0;
     },
 
     async stop() {
       // Deleting the claim removes its sandbox and pod; a failed claim is never left to adopt a pod later.
       try {
-        const result = await execKubectl(['delete', 'sandboxclaim', claimName, `--namespace=${opts.namespace}`, '--ignore-not-found=true', '--wait=false']);
-        if (result.exitCode !== 0) throw new Error(result.stderr || result.stdout);
+        await kube().deleteCustom(opts.namespace, 'sandboxclaims', claimName);
       } catch (err) {
         console.error(`Failed to delete SandboxClaim ${claimName}: ${err instanceof Error ? err.message : err}`);
       }

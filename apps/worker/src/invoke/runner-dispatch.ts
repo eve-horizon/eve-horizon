@@ -14,7 +14,6 @@ import {
   DEFAULT_EVE_API_APP_URL,
   DEFAULT_PLATFORM_NAMESPACE,
   DEFAULT_RUNNER_NAMESPACE,
-  HEAVY_WORKSPACE_SIZE,
   createRunnerInboundKey,
   getCorrelationHeaders,
   runnerPoolKey,
@@ -22,7 +21,12 @@ import {
   runnerClassResources,
   runnerJobLabels,
   runnerRuntimeFor,
+  runnerStartupTiming,
+  runnerWorkspace,
+  type PodWait,
   type RunnerClass,
+  type RunnerStartupMarks,
+  type RunnerStartupTiming,
   RUNNER_INBOUND_KEY_HEADER,
   RUNNER_PORT,
   RUNNER_SUBMIT_PATH,
@@ -30,7 +34,8 @@ import {
   type RunnerResultReport,
   type RunnerSubmit,
 } from '@eve/shared';
-import { createPlainPodBackend, type PodCreatedMeta, type RunnerPodPlan } from './k8s-runner.js';
+import { createPlainPodBackend, type PodCreatedMeta, type RunnerPodPlan, type RunnerPodStartup } from './k8s-runner.js';
+import { runnerKube } from './runner-kube.js';
 import {
   SandboxClaimUnavailable,
   createSandboxClaimBackend,
@@ -40,14 +45,15 @@ import {
 } from './sandbox-claim-backend.js';
 import { ensureRunnerEgress } from '../network/runner-egress.js';
 
-/** Where a runner pod comes from: a plain pod, or (phase 2) a SandboxClaim. */
+/** Where a runner pod comes from: a plain pod, or a SandboxClaim. */
 export interface RunnerPodBackend {
   /**
    * Create the pod and wait until it is Ready with an IP. `submitKey` is the
    * key the pod takes a submit with, when it is not the dispatch's own
-   * per-pod key (a claimed pod takes the worker's pool key).
+   * per-pod key (a claimed pod takes the worker's pool key). `startup` says
+   * how it went, for the attempt's start-up timing.
    */
-  start(signal?: AbortSignal): Promise<{ ip: string; podName: string; namespace: string; submitKey?: string }>;
+  start(signal?: AbortSignal): Promise<{ ip: string; podName: string; namespace: string; submitKey?: string; startup?: RunnerPodStartup }>;
   /** Whether the pod has terminated (or is gone). */
   podEnded(): Promise<boolean>;
   /** Remove the pod (and anything created with it). Idempotent. */
@@ -56,7 +62,8 @@ export interface RunnerPodBackend {
 
 export interface RunnerDispatchDeps {
   backend: RunnerPodBackend;
-  submit(ip: string, body: RunnerSubmit, inboundKey: string, signal?: AbortSignal): Promise<void>;
+  /** POST the submit; sets `marks.health` when the runner's /health first answers. */
+  submit(ip: string, body: RunnerSubmit, inboundKey: string, signal?: AbortSignal, marks?: RunnerStartupMarks): Promise<void>;
   readResult(attemptId: string): Promise<RunnerResultReport | null>;
   sleep(ms: number, signal?: AbortSignal): Promise<void>;
   now?(): number;
@@ -72,6 +79,13 @@ export interface RunnerDispatchOptions {
   signal?: AbortSignal;
   /** Called once the runner has accepted the submit. */
   onSubmitted?: () => Promise<void>;
+  /**
+   * Called after onSubmitted, off the start path, with where the start-up
+   * time went (the marks plus what the backend learned).
+   */
+  onStartup?: (marks: RunnerStartupMarks, startup: RunnerPodStartup | undefined) => Promise<void>;
+  /** When dispatch began (epoch ms); default when runInRunnerPod is called. */
+  dispatchAt?: number;
 }
 
 export type RunnerOutcome = HarnessResult & { gitMeta?: RunnerResultReport['git']; resultReport?: RunnerResultReport };
@@ -105,9 +119,17 @@ export async function runInRunnerPod(submit: RunnerSubmit, deps: RunnerDispatchD
   const timeoutMs = opts.timeoutMs ?? 30 * 60 * 1000;
   const graceMs = opts.resultGraceMs ?? 30_000;
   try {
+    const marks: RunnerStartupMarks = { dispatch: opts.dispatchAt ?? Date.now() };
     const pod = await deps.backend.start(signal);
-    await deps.submit(pod.ip, submit, pod.submitKey ?? opts.inboundKey, signal);
+    marks.createRequested = pod.startup?.createRequested;
+    marks.created = pod.startup?.created;
+    marks.readySeen = pod.startup?.readySeen ?? Date.now();
+    await deps.submit(pod.ip, submit, pod.submitKey ?? opts.inboundKey, signal, marks);
+    marks.submitted = Date.now();
     await opts.onSubmitted?.();
+    await opts.onStartup?.(marks, pod.startup).catch((err) => {
+      console.warn(`[runner] could not record the start-up of ${submit.attempt_id}: ${err instanceof Error ? err.message : String(err)}`);
+    });
 
     const deadline = now() + timeoutMs;
     let result: RunnerResultReport | null = null;
@@ -140,20 +162,28 @@ export async function runInRunnerPod(submit: RunnerSubmit, deps: RunnerDispatchD
   }
 }
 
-/** POST the submit to the runner, once its /health answers. */
-export async function submitToRunner(ip: string, body: RunnerSubmit, inboundKey: string, signal?: AbortSignal): Promise<void> {
+/**
+ * POST the submit to the runner, once its /health answers. The pod is
+ * already Ready (its readiness probe is /health), so the first try normally
+ * answers; each try has its own deadline (EVE_K8S_RUNNER_HEALTH_TIMEOUT_MS,
+ * default 2000), so a dropped packet costs seconds, not minutes.
+ */
+export async function submitToRunner(ip: string, body: RunnerSubmit, inboundKey: string, signal?: AbortSignal, marks?: RunnerStartupMarks): Promise<void> {
   const attempts = parseInt(process.env.EVE_K8S_RUNNER_RETRIES ?? '20', 10);
-  const retryMs = parseInt(process.env.EVE_K8S_RUNNER_RETRY_DELAY_MS ?? '1000', 10);
+  const retryMs = parseInt(process.env.EVE_K8S_RUNNER_RETRY_DELAY_MS ?? '250', 10);
+  const tryMs = parseInt(process.env.EVE_K8S_RUNNER_HEALTH_TIMEOUT_MS ?? '2000', 10);
   let healthy = false;
   for (let attempt = 1; attempt <= attempts && !healthy; attempt += 1) {
     try {
-      healthy = (await fetch(`http://${ip}:${RUNNER_PORT}/health`, { method: 'GET', signal })).ok;
+      const deadline = AbortSignal.timeout(tryMs);
+      healthy = (await fetch(`http://${ip}:${RUNNER_PORT}/health`, { method: 'GET', signal: signal ? AbortSignal.any([signal, deadline]) : deadline })).ok;
     } catch {
       signal?.throwIfAborted();
     }
     if (!healthy) await delay(retryMs, undefined, { signal });
   }
   if (!healthy) throw new Error(`Runner not ready after ${attempts} attempts`);
+  if (marks) marks.health = Date.now();
 
   const response = await fetch(`http://${ip}:${RUNNER_PORT}${RUNNER_SUBMIT_PATH}`, {
     method: 'POST',
@@ -179,6 +209,10 @@ export interface DispatchToRunnerPodOptions {
   readResult(attemptId: string): Promise<RunnerResultReport | null>;
   onPodCreated?: (meta: PodCreatedMeta) => Promise<void>;
   onSubmitted?: () => Promise<void>;
+  /** Each new reason a runner pod is not ready yet (plain pods; recorded so a stuck start says why). */
+  onWaiting?: (wait: PodWait) => Promise<void>;
+  /** Where the start-up time went, recorded after the runner accepted the job. */
+  onStartupTiming?: (timing: RunnerStartupTiming) => Promise<void>;
   signal?: AbortSignal;
 }
 
@@ -190,7 +224,9 @@ export interface DispatchToRunnerPodOptions {
  * agent-sandbox CRDs are present and that pool holds warm pods, else as the
  * identical pod created directly (a pool sized 0 would only make the claim
  * wait for a cold pod). A job with init containers (toolchains, app CLIs) or
- * its own resource class always gets a plain pod: a claim cannot vary the pod.
+ * a resource class it names (sized pod) always gets a plain pod: a claim
+ * cannot vary the pod. Every class works in an emptyDir unless heavy's
+ * workspace is set to a claim (`runnerWorkspace`).
  */
 async function runnerBackendFor(
   submit: RunnerSubmit,
@@ -202,24 +238,26 @@ async function runnerBackendFor(
   const runtime = runnerRuntimeFor(plan.runtimeClass);
   const labels = { ...runnerClassLabels(jobClass), ...runnerJobLabels({ projectId: submit.project_id, attemptId: submit.attempt_id, jobClass }) };
   if (plan.orgFs) {
-    return createPlainPodBackend({ submit, plan: { ...plan, labels, runtime, workspace: 'pvc' }, inboundKeySha256, onPodCreated: opts.onPodCreated });
+    return createPlainPodBackend({ submit, plan: { ...plan, labels, runtime, workspace: 'pvc' }, inboundKeySha256, onPodCreated: opts.onPodCreated, onWaiting: opts.onWaiting });
   }
 
   const namespace = process.env.EVE_RUNNER_NAMESPACE || DEFAULT_RUNNER_NAMESPACE;
-  const heavy = jobClass === 'heavy';
+  const workspace = runnerWorkspace(jobClass);
   const plain = (fallback?: string) => createPlainPodBackend({
     submit,
     plan: {
       ...plan,
       labels,
       runtime,
-      workspace: heavy ? 'pvc' : 'emptyDir',
-      ...(heavy ? { workspaceSize: process.env.EVE_K8S_WORKSPACE_SIZE ?? HEAVY_WORKSPACE_SIZE } : {}),
+      workspace: workspace.kind,
+      workspaceSize: workspace.kind === 'pvc' ? workspace.size : workspace.sizeLimit,
       resources: plan.resources ?? runnerClassResources(jobClass),
     },
     namespace,
     inboundKeySha256,
-    onPodCreated: opts.onPodCreated && ((meta) => opts.onPodCreated!({ ...meta, ...(fallback ? { fallback } : {}) })),
+    onPodCreated: opts.onPodCreated,
+    onWaiting: opts.onWaiting,
+    fallback,
   });
   const varies = (plan.toolchains?.length ?? 0) > 0 || (plan.appClis?.length ?? 0) > 0 || Boolean(plan.resources);
   // A warm pod takes a submit only with the worker's pool key; without one, claim nothing.
@@ -253,9 +291,15 @@ async function runnerBackendFor(
   };
 }
 
+/** The workspace a job's pod has: a claim for org filesystem pods and heavy with EVE_K8S_RUNNER_WORKSPACE=pvc, else an emptyDir. */
+function workspaceKind(plan: DispatchToRunnerPodOptions['pod']): 'emptyDir' | 'pvc' {
+  return plan.orgFs ? 'pvc' : runnerWorkspace(plan.jobClass ?? 'job').kind;
+}
+
 /** Run a prepared job in a fresh runner pod and return its recorded outcome. */
 export async function dispatchToRunnerPod(submit: RunnerSubmit, opts: DispatchToRunnerPodOptions): Promise<RunnerOutcome> {
   opts.signal?.throwIfAborted();
+  const dispatchAt = Date.now();
   // egress.default_deny: the project's runner policies (or, under audit and
   // legacy, its allow-all companion) exist before a claim labels a pod with
   // the project or a plain pod starts with it; eve-runner-deny holds until then.
@@ -272,6 +316,7 @@ export async function dispatchToRunnerPod(submit: RunnerSubmit, opts: DispatchTo
   }
   const inbound = createRunnerInboundKey();
   const backend = await runnerBackendFor(submit, opts, inbound.sha256);
+  const jobClass = opts.pod.jobClass ?? 'job';
   return runInRunnerPod(submit, {
     backend,
     submit: submitToRunner,
@@ -283,7 +328,24 @@ export async function dispatchToRunnerPod(submit: RunnerSubmit, opts: DispatchTo
     timeoutMs: parseInt(process.env.EVE_K8S_POLL_TIMEOUT_MS ?? '1800000', 10),
     resultGraceMs: parseInt(process.env.EVE_K8S_RUNNER_RESULT_GRACE_MS ?? '30000', 10),
     signal: opts.signal,
+    dispatchAt,
     onSubmitted: opts.onSubmitted,
+    onStartup: opts.onStartupTiming && (async (marks, startup) => {
+      // A warm pod's own start-up (before the claim) is not this job's; a pod started for it has events worth reading.
+      const meta = startup?.pod?.metadata;
+      const createdAt = meta?.creationTimestamp ? new Date(meta.creationTimestamp).getTime() : NaN;
+      const startedForJob = startup?.backend === 'pod' || (Number.isFinite(createdAt) && createdAt >= (marks.createRequested ?? 0) - 1000);
+      const events = meta?.name && meta.namespace && startedForJob ? await runnerKube().podEvents(meta.namespace, meta.name) : null;
+      await opts.onStartupTiming!(runnerStartupTiming({
+        backend: startup?.backend ?? 'pod',
+        runnerClass: jobClass,
+        workspace: workspaceKind(opts.pod),
+        marks,
+        pod: startup?.pod ?? null,
+        events,
+        fallback: startup?.fallback,
+      }));
+    }),
   });
 }
 

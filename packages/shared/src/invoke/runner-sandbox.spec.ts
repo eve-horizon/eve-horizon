@@ -4,6 +4,7 @@ import {
   buildRunnerSandboxClaim,
   renderRunnerTemplates,
   runnerRuntimeFor,
+  runnerWorkspace,
   selectRunnerClass,
 } from './runner-sandbox.js';
 
@@ -68,12 +69,17 @@ describe('runner templates', () => {
     }
   });
 
-  it('gives chat and job an emptyDir workspace and heavy a volume claim', () => {
-    const chat = byKind(objects, 'SandboxTemplate', 'eve-runner-chat').spec;
-    expect(chat.podTemplate.spec.volumes).toContainEqual(expect.objectContaining({ name: 'workspace', emptyDir: expect.any(Object) }));
-    expect(chat.volumeClaimTemplates).toBeUndefined();
-    const heavy = byKind(objects, 'SandboxTemplate', 'eve-runner-heavy').spec;
-    expect(heavy.volumeClaimTemplates).toEqual([expect.objectContaining({ metadata: expect.objectContaining({ name: 'workspace' }) })]);
+  it('gives every class an emptyDir workspace, so no pod waits on a disk; heavy gets a claim only when asked', () => {
+    for (const cls of ['chat', 'job', 'heavy']) {
+      const spec = byKind(objects, 'SandboxTemplate', `eve-runner-${cls}`).spec;
+      expect(spec.podTemplate.spec.volumes).toContainEqual({ name: 'workspace', emptyDir: { sizeLimit: cls === 'heavy' ? '20Gi' : '10Gi' } });
+      expect(spec.volumeClaimTemplates).toBeUndefined();
+    }
+    const withClaim = renderRunnerTemplates({
+      namespace: 'eve-runners', image: 'w', warmPools: {}, heavyWorkspace: runnerWorkspace('heavy', { EVE_K8S_RUNNER_WORKSPACE: 'pvc', EVE_K8S_WORKSPACE_SIZE: '5Gi' }),
+    }) as Array<Record<string, any>>;
+    const heavy = byKind(withClaim, 'SandboxTemplate', 'eve-runner-heavy').spec;
+    expect(heavy.volumeClaimTemplates).toEqual([expect.objectContaining({ metadata: { name: 'workspace' }, spec: expect.objectContaining({ resources: { requests: { storage: '5Gi' } } }) })]);
     expect(heavy.podTemplate.spec.volumes.map((v: { name: string }) => v.name)).not.toContain('workspace');
   });
 
