@@ -100,6 +100,12 @@ export {
 
 export const WAITING_BACKOFF_MS = 15000;
 
+/**
+ * Postgres sends NOTIFY on this channel, with a job id as the payload, when a
+ * job may have become claimable (migration 00125_job_ready_notify).
+ */
+export const JOB_READY_CHANNEL = 'eve_job_ready';
+
 function readPositiveNumber(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
   return value;
@@ -530,12 +536,20 @@ export class LoopService implements OnModuleInit, OnModuleDestroy {
   private readonly wakeOnIntervalTicks: number;
   private readonly inFlightJobs = new Map<string, number>(); // jobId -> dispatch start timestamp
   private intervalId?: NodeJS.Timeout;
+  /** Poll ticks run so far; the tick-counted schedules count these only. */
   private tickCount = 0;
   private jobsProcessed = 0;
+  private jobReadyNotifications = 0;
   private _stopping = false;
   private _capacityLoggedOnce = false;
-  private tickInProgress = false;
-  private tickRerunRequested = false;
+  /** A tick or claim pass is running. Passes never overlap. */
+  private passInProgress = false;
+  /** A tick was asked for while a pass was running. */
+  private tickPending = false;
+  /** A claim pass was asked for while a pass was running. */
+  private claimPending = false;
+  private listeningForJobReady?: Promise<void>;
+  private unlistenJobReady?: () => Promise<void>;
   private lastConcurrencyChange: Date;
 
   constructor(
@@ -587,8 +601,50 @@ export class LoopService implements OnModuleInit, OnModuleDestroy {
     );
     this.startLoop();
 
+    // Not awaited: the poll does not depend on it, and once listening it
+    // asks for a claim pass that picks up anything made ready meanwhile.
+    this.listeningForJobReady = this.listenForJobReady();
+
     // Start concurrency auto-tuner if enabled
     this.tuner.start();
+  }
+
+  /**
+   * Claim a job as soon as it becomes ready instead of on the next poll.
+   * Postgres sends NOTIFY on JOB_READY_CHANNEL when a job may have become
+   * claimable, and each notification asks for a claim pass. The client holds
+   * the LISTEN on a connection of its own and listens again after that
+   * connection drops; the onlisten callback runs each time it starts
+   * listening and asks for a claim pass too, for anything sent while it was
+   * not. If LISTEN fails, the poll alone finds new work, as it did before.
+   */
+  private async listenForJobReady(): Promise<void> {
+    try {
+      const subscription = await this.db.listen(
+        JOB_READY_CHANNEL,
+        () => {
+          this.jobReadyNotifications++;
+          this.requestClaim();
+        },
+        () => this.requestClaim(),
+      );
+      this.unlistenJobReady = subscription.unlisten;
+      this.logger.log(`Listening on ${JOB_READY_CHANNEL}: ready jobs are claimed on notification, and on each poll`);
+    } catch (err) {
+      this.logger.warn(
+        `LISTEN ${JOB_READY_CHANNEL} failed, claiming on the ${this.loopIntervalMs}ms poll only: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  private async stopListeningForJobReady(): Promise<void> {
+    await this.listeningForJobReady;
+    const unlisten = this.unlistenJobReady;
+    this.unlistenJobReady = undefined;
+    if (!unlisten) return;
+    await unlisten().catch((err: unknown) => {
+      this.logger.warn(`UNLISTEN ${JOB_READY_CHANNEL} failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
   }
 
   private async recoverCompletedAttempts() {
@@ -908,30 +964,67 @@ export class LoopService implements OnModuleInit, OnModuleDestroy {
     }, this.loopIntervalMs);
   }
 
+  /**
+   * Ask for a tick: the poll's call. A tick counts toward the tick-counted
+   * schedules (heartbeat, recovery sweeps, pipeline reconcile, wake_on
+   * checks), runs those that are due, then claims work.
+   */
   private requestTick(): void {
+    this.requestPass('tick');
+  }
+
+  /**
+   * Ask for a claim pass: claim and dispatch what is ready now, without
+   * counting a tick or running any sweep. A job-ready notification and a
+   * finished dispatch ask for one, so neither changes how often the
+   * tick-counted schedules run, which stay one per poll interval.
+   */
+  private requestClaim(): void {
+    this.requestPass('claim');
+  }
+
+  private requestPass(kind: 'tick' | 'claim'): void {
     if (this._stopping) {
       return;
     }
 
-    if (this.tickInProgress) {
-      this.tickRerunRequested = true;
+    if (kind === 'tick') {
+      this.tickPending = true;
+    } else {
+      this.claimPending = true;
+    }
+
+    if (this.passInProgress) {
       return;
     }
 
-    this.tickInProgress = true;
-    void this.runScheduledTicks();
+    this.passInProgress = true;
+    void this.runPendingPasses();
   }
 
-  private async runScheduledTicks(): Promise<void> {
+  /**
+   * Run the passes asked for, one at a time. Requests made while a pass
+   * runs are served by one more pass after it, however many arrive. A tick
+   * claims too, so a pending tick serves a pending claim pass as well.
+   */
+  private async runPendingPasses(): Promise<void> {
     try {
-      do {
-        this.tickRerunRequested = false;
-        await this.tick();
-      } while (this.tickRerunRequested && !this._stopping);
-    } catch (err) {
-      this.logger.error('Error in orchestrator tick:', err instanceof Error ? err.stack : String(err));
+      while ((this.tickPending || this.claimPending) && !this._stopping) {
+        const fullTick = this.tickPending;
+        this.tickPending = false;
+        this.claimPending = false;
+        try {
+          if (fullTick) {
+            await this.tick();
+          } else {
+            await this.claimAvailableWork();
+          }
+        } catch (err) {
+          this.logger.error('Error in orchestrator tick:', err instanceof Error ? err.stack : String(err));
+        }
+      }
     } finally {
-      this.tickInProgress = false;
+      this.passInProgress = false;
     }
   }
 
@@ -1342,6 +1435,7 @@ export class LoopService implements OnModuleInit, OnModuleDestroy {
         limit: this.limiter.limit,
         jobs_processed: this.jobsProcessed,
         tick_count: this.tickCount,
+        job_ready_notifications: this.jobReadyNotifications,
       }),
     );
   }
@@ -1382,6 +1476,11 @@ export class LoopService implements OnModuleInit, OnModuleDestroy {
     this.logger.log(`Concurrency limit updated via admin API: ${newLimit}`);
   }
 
+  /**
+   * One poll tick: run the tick-counted schedules that are due, then claim
+   * work. Only the poll asks for ticks, so a schedule of N ticks runs every
+   * N poll intervals however many claim passes run in between.
+   */
   private async tick() {
     this.tickCount++;
 
@@ -1444,6 +1543,16 @@ export class LoopService implements OnModuleInit, OnModuleDestroy {
 
     if (this._stopping) return;
 
+    await this.claimAvailableWork();
+  }
+
+  /**
+   * Claim and dispatch as much ready work as there are free slots: one claim
+   * per slot, each dispatched without waiting for it to finish, until the
+   * slots run out or nothing is left to claim. Ready jobs that arrive
+   * together are all claimed in one pass, up to the free slots.
+   */
+  private async claimAvailableWork(): Promise<void> {
     // Dispatch as many items as we have capacity for
     while (this.limiter.hasCapacity && !this._stopping) {
       // Try pipeline first
@@ -1478,7 +1587,7 @@ export class LoopService implements OnModuleInit, OnModuleDestroy {
         }
         // No job either — release and break
         this.limiter.release();
-        break; // Nothing to claim, wait for next tick
+        break; // Nothing to claim, wait for a notification or the next tick
       } else {
         // No capacity
         if (!this._capacityLoggedOnce) {
@@ -1514,7 +1623,7 @@ export class LoopService implements OnModuleInit, OnModuleDestroy {
       this.logger.debug(`Pipeline dispatch complete for ${run.id} (in-flight: ${this.limiter.inFlight}/${this.limiter.limit})`);
 
       if (this.limiter.hasCapacity && !this._stopping) {
-        this.requestTick();
+        this.requestClaim();
       }
     }
   }
@@ -1543,7 +1652,7 @@ export class LoopService implements OnModuleInit, OnModuleDestroy {
       this.logger.debug(`Job dispatch complete for ${claimed.job.id} (in-flight: ${this.limiter.inFlight}/${this.limiter.limit})`);
 
       if (this.limiter.hasCapacity && !this._stopping) {
-        this.requestTick();
+        this.requestClaim();
       }
     }
   }
@@ -3516,6 +3625,9 @@ export class LoopService implements OnModuleInit, OnModuleDestroy {
         );
       }
     }
+
+    // 5. Stop listening for job-ready notifications (they claim nothing now)
+    await this.stopListeningForJobReady();
 
     this.logger.log('Orchestrator loop shutdown complete.');
   }
