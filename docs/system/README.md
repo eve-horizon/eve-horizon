@@ -31,6 +31,7 @@ Authoritative docs describing how Eve Horizon works today. Each doc includes **C
 - [Cross-Project App Links](./cross-project-app-links.md)
 - [Local App-Link Mesh](./local-app-link-mesh.md)
 - [Orchestrator](./orchestrator.md)
+- [Job Start Latency](./job-start-latency.md)
 - [Builds](./builds.md)
 - [Pipelines](./pipelines.md)
 - [Workflows](./workflows.md)

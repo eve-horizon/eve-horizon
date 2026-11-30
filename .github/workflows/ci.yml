@@ -32,6 +32,9 @@ jobs:
       - name: Supply chain gate tests
         run: node --test scripts/__tests__/check-supply-chain.test.mjs
 
+      - name: Start-latency bench tests
+        run: node --test scripts/bench/__tests__/job-start-latency.test.mjs
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
