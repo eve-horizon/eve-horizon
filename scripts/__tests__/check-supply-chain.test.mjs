@@ -291,6 +291,26 @@ describe('the harness CLI lock', () => {
     const tracked = execFileSync('git', ['ls-files', 'docker/harness-clis/package-lock.json'], { encoding: 'utf8', cwd: ROOT }).trim();
     assert.equal(tracked, 'docker/harness-clis/package-lock.json');
   });
+
+  // install.sh keeps only this system's build of a native package that comes
+  // in both a glibc and a musl build, and it tells them apart by the lock's
+  // `libc` field. npm 10 drops that field when it rewrites the lock, and the
+  // image then carries both builds (about 166 MB more).
+  it('records the libc of each native package that has both a glibc and a musl build', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { packages } = JSON.parse(readFileSync(join(ROOT, 'docker', 'harness-clis', 'package-lock.json'), 'utf8'));
+    const builds = new Map();
+    for (const path of Object.keys(packages)) {
+      const m = path.match(/^(.*-linux-[a-z0-9]+)(?:-(musl|gnu))?$/);
+      if (!m) continue;
+      const group = builds.get(m[1]) ?? [];
+      group.push(path);
+      builds.set(m[1], group);
+    }
+    const dual = [...builds.values()].filter((group) => group.some((p) => p.endsWith('-musl')) && group.some((p) => !p.endsWith('-musl')));
+    assert.ok(dual.length > 0, 'the lock has native packages in both builds');
+    for (const path of dual.flat()) assert.ok(packages[path].libc, `${path} has no libc in the lock: npm 11 does not add it back to an existing lock; start from the last lock that had it and redo the change with npm 11 or later`);
+  });
 });
 
 describe('publishing workflows', () => {
