@@ -350,7 +350,15 @@ export async function resolveManifestSkillSources(
   }
 
   const projectSlug = readProjectSlug(manifest, projectRoot);
+  // Runtime materialization is filesystem-only: a remote pack comes from its
+  // vendored copy in the repo (.eve/materialized-skills) and is never fetched.
+  let vendoredIndex: MaterializedSkillsIndex | undefined;
   for (const pack of mode.packs) {
+    if (opts.runtimeOnly === true && isRemotePackSource(pack.source)) {
+      vendoredIndex ??= readMaterializedSkillsIndex(projectRoot);
+      sources.push(vendoredPackSkillSource(projectRoot, vendoredIndex, pack, mode.installAgents));
+      continue;
+    }
     const resolved = await resolvePack(pack, projectSlug, projectRoot);
     sources.push(buildResolvedPackSkillSource(resolved, pack, mode.installAgents));
   }
@@ -408,6 +416,59 @@ export function resolveSkillsTxtSkillSources(
   }
 
   return out;
+}
+
+const VENDOR_AGAIN = 'Run "eve skills materialize manifest" and commit .eve/materialized-skills.';
+
+/**
+ * A remote pack at its pinned ref, read from the vendored copy that
+ * `eve skills materialize manifest` wrote. The index is repo content: each
+ * skill must stay inside the pack's vendored directory and keep the install
+ * name its SKILL.md gives, since the materializer removes and rewrites
+ * <agent dir>/<install name>.
+ */
+function vendoredPackSkillSource(
+  projectRoot: string,
+  index: MaterializedSkillsIndex,
+  entry: PackEntry,
+  fallbackInstallAgents: string[],
+): ResolvedSkillSource {
+  if (!entry.ref) {
+    throw new Error(`Remote pack source "${entry.source}" requires a ref (40-char SHA)`);
+  }
+  const id = buildSkillSourceId(entry.source, entry.ref);
+  const match = index.sources.find((s) => s.id === id && s.source === entry.source && s.ref === entry.ref);
+  const root = path.resolve(projectRoot, MATERIALIZED_SKILLS_DIR);
+  if (!match) {
+    throw new Error(`Missing vendored runtime skills for ${entry.source}@${entry.ref} in ${root}. ${VENDOR_AGAIN}`);
+  }
+  const packDir = path.join(root, id) + path.sep;
+  return {
+    id,
+    source: entry.source,
+    ref: entry.ref,
+    origin: 'manifest-pack',
+    sourceType: 'vendored',
+    resolvedRoot: root,
+    installAgents: normalizeInstallAgents(entry.install_agents ?? fallbackInstallAgents),
+    skills: match.skills.map((skill) => {
+      const skillPath = path.resolve(root, String(skill.materialized_path));
+      const nameOk = typeof skill.install_name === 'string' && sanitizeSkillName(skill.install_name) === skill.install_name;
+      if (!skillPath.startsWith(packDir) || !nameOk) {
+        throw new Error(`Invalid vendored skill "${skill.install_name}" (${skill.materialized_path}) for ${entry.source}@${entry.ref}. ${VENDOR_AGAIN}`);
+      }
+      let discovered: DiscoveredSkill;
+      try {
+        discovered = discoverSkillDefinition(skillPath);
+      } catch (error) {
+        throw new Error(`Vendored skill "${skill.install_name}" for ${entry.source}@${entry.ref} is missing or invalid (${(error as Error).message}). ${VENDOR_AGAIN}`);
+      }
+      if (discovered.installName !== skill.install_name) {
+        throw new Error(`Vendored skill at ${skill.materialized_path} is "${discovered.installName}", not "${skill.install_name}". ${VENDOR_AGAIN}`);
+      }
+      return { ...discovered, skillPath };
+    }),
+  };
 }
 
 function buildResolvedPackSkillSource(
