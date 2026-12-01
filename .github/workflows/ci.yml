@@ -41,6 +41,12 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Runner bundle smoke test
+        run: node apps/worker/scripts/smoke-runner-bundle.mjs
+
+      - name: Agent CLI bundle smoke test
+        run: test -f packages/eve-agent-cli/dist/index.bundle.js && node packages/eve-agent-cli/bin/eve-agent-cli.js --help | grep -q 'Usage: eve-agent-cli'
+
       - name: API list response contract gate
         run: pnpm check:api-list-responses
 

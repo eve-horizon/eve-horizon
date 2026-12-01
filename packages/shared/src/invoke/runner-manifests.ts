@@ -7,7 +7,8 @@
  * - no platform credential: no database URL, no internal key or its hash, no
  *   forwarded `EVE_WORKER_*` or `EVE_HARNESS_*` settings. The worker resolves
  *   everything the job needs and POSTs it (runner-protocol.ts);
- * - the runner entrypoint (`dist/runner/main.js`), never the worker app;
+ * - the runner entrypoint (`dist/runner/start.js`, which starts the bundled
+ *   runner), never the worker app;
  * - non-root, no privilege escalation, every capability dropped, the runtime
  *   seccomp profile and no service account token;
  * - an org filesystem only when the job asks for one, read-only unless it
@@ -38,7 +39,7 @@ import { resolveRunnerPodIsolation, type RunnerPodIsolation } from './runner-pod
  * processes never load the library: their environments are allowlists.
  */
 export const RUNNER_CONTAINER_COMMAND = ['/usr/bin/tini', '--', '/usr/local/bin/eve-worker-entrypoint'];
-export const RUNNER_CONTAINER_ARGS = ['/usr/local/bin/node', '--disable-sigusr1', 'dist/runner/main.js'];
+export const RUNNER_CONTAINER_ARGS = ['/usr/local/bin/node', '--disable-sigusr1', 'dist/runner/start.js'];
 export const RUNNER_NODUMP_LIBRARY = '/usr/local/lib/eve/eve-nodump.so';
 
 export const RUNNER_UID = 1000;

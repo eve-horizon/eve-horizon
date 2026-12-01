@@ -1,5 +1,6 @@
 /**
- * The runner pod's entrypoint (dist/runner/main.js). It runs one job and
+ * The runner pod's entrypoint (bundled to dist/runner/main.bundle.js and
+ * started through dist/runner/start.js). It runs one job and
  * holds no platform credential: no database URL and no internal key. The
  * worker submits the prepared job; the runner reports through the attempt's
  * push-only routes with the job's own token.

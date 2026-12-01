@@ -2450,22 +2450,19 @@ export class InvokeService implements OnModuleInit {
       return { binary: process.env.EVE_AGENT_CLI_PATH, prefixArgs: [] };
     }
 
-    const candidate = path.resolve(
-      process.cwd(),
-      '..',
-      '..',
-      'packages',
-      'eve-agent-cli',
-      'dist',
-      'index.js',
-    );
-
-    try {
-      await fs.stat(candidate);
-      return { binary: process.execPath, prefixArgs: [candidate] };
-    } catch {
-      return { binary: 'eve-agent-cli', prefixArgs: [] };
+    // The bundled CLI first: in a runner pod (gVisor) it starts in a fraction
+    // of the time its ~965-file module graph takes (scripts/bundle.mjs).
+    const dist = path.resolve(process.cwd(), '..', '..', 'packages', 'eve-agent-cli', 'dist');
+    const candidates = process.env.EVE_AGENT_CLI_UNBUNDLED === '1' ? ['index.js'] : ['index.bundle.js', 'index.js'];
+    for (const file of candidates) {
+      try {
+        await fs.stat(path.join(dist, file));
+        return { binary: process.execPath, prefixArgs: [path.join(dist, file)] };
+      } catch {
+        // try the next
+      }
     }
+    return { binary: 'eve-agent-cli', prefixArgs: [] };
   }
 
   /**
