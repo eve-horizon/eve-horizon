@@ -158,7 +158,7 @@ whatever happens; a cancelled job's pod with a 5 s grace period.
 | `EVE_K8S_RUNNER_HEALTH_TIMEOUT_MS` | `2000` | Each `/health` try's deadline before the submit (tries `EVE_K8S_RUNNER_RETRY_DELAY_MS`, default 250, apart). |
 | `EVE_API_APP_URL` | `http://eve-api.eve.svc.cluster.local:4701` | The API URL a runner reports to (as apps do): the API's public port, by a name that resolves from the runner namespace. Never the worker's own `EVE_API_URL`; a single-label host is qualified with the platform namespace. |
 | `EVE_RUNNER_NAMESPACE` | `eve-runners` | Where runner pods, templates and claims live. When it does not exist, dispatch fails with "The runner namespace … does not exist" and the k8s/base files to apply. |
-| `EVE_SANDBOX_CLAIM_TIMEOUT` | `10s` | How long a claim may take to be Ready before the plain-pod fallback. |
+| `EVE_SANDBOX_CLAIM_TIMEOUT` | `10s` | How long the controller may take to take a claim up (assign a sandbox, or be Ready) before the plain-pod fallback. A claim with a cold sandbox still starting has until `EVE_K8S_POD_READY_TIMEOUT` and then fails with its pod's reason, with no fallback. |
 | `EVE_SANDBOX_CLAIM_HEALTH_TIMEOUT_MS` | `5000` | How long a claimed pod has to answer `/health` before the claim is dropped for a fresh pod (a pod on a node being reclaimed stays Ready to the API but drops traffic). |
 | `EVE_RUNNER_PODS_ONLY` | unset | `true`: every project's job code in runner pods. |
 
@@ -174,7 +174,8 @@ receipt carries it as `startup`, a split of `orchestrator_ms`
 |---|---|---|
 | `prepare_ms` | claimed → the worker begins dispatch | worker clock vs the claim |
 | `handoff_ms` | claimed → the worker receives the job (the orchestrator's part of `prepare_ms`; `pod_timing.ms.worker` is the rest) | worker clock vs the claim |
-| `egress_ms` | dispatch → create sent (runner egress policies, backend choice) | worker clock |
+| `egress_ms` | dispatch → create sent (runner egress policies, backend choice), less any claim given up | worker clock |
+| `fallback_ms` | a SandboxClaim given up for a plain pod (not taken up in time, failed, or its pod not answering) | worker clock |
 | `create_ms` | create sent → accepted | worker clock |
 | `ready_ms` | create sent → pod (or claim) seen Ready | worker clock |
 | `schedule_ms`, `volume_ms`, `init_ms`, `start_ms`, `boot_ms` | pod created → scheduled → sandbox ready → init done → runner started → Ready | the pod's condition times (whole seconds) |
@@ -305,11 +306,19 @@ Runner pods live in their own namespace, `EVE_RUNNER_NAMESPACE` (base:
   `additionalPodMetadata`, no env, and `lifecycle.shutdownTime` (the job's
   timeout plus 15 min) with `shutdownPolicy: Delete`, a safety net if the
   worker dies mid-job. The worker deletes the claim when the job ends.
-- **Plain pod**: otherwise, or when a claim is not Ready within
-  `EVE_SANDBOX_CLAIM_TIMEOUT` (default `10s`) or fails (`InvalidMetadata`,
-  `WarmPoolNotFound` and the like), the worker deletes the claim and creates
-  the identical pod directly: same builder, runtime class, security context
-  and labels. A controller outage costs latency, never the job. A job with
+- **Plain pod**: otherwise, or when the controller does not take a claim up
+  within `EVE_SANDBOX_CLAIM_TIMEOUT` (default `10s`), the claim fails
+  (`InvalidMetadata`, `WarmPoolNotFound` and the like), or the claimed pod
+  does not answer `/health` within `EVE_SANDBOX_CLAIM_HEALTH_TIMEOUT_MS`, the
+  worker deletes the claim and creates the identical pod directly: same
+  builder, runtime class, security context and labels. A controller outage
+  costs latency, never the job. A claim the controller has taken up with a
+  cold sandbox (the pool had no free pod) is followed like a plain pod: its
+  wait reasons are recorded, and if it is not ready by
+  `EVE_K8S_POD_READY_TIMEOUT` the attempt fails with its pod's reason rather
+  than boot a second pod beside it. Claims and plain runner pods carry
+  `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; warm pods are
+  evictable (agent-sandbox's own mark), so an idle burst node can go. A job with
   init containers (toolchains, app CLIs) or its own resource class always
   gets a plain pod, since a claim cannot vary the pod. `EVE_SANDBOX_BACKEND=off`
   turns the claim backend off.

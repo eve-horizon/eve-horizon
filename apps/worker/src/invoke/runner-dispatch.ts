@@ -304,6 +304,7 @@ async function runnerBackendFor(
     timeoutSeconds: plan.timeoutSeconds ?? Math.ceil(parseInt(process.env.EVE_K8S_POLL_TIMEOUT_MS ?? '1800000', 10) / 1000),
     poolKeySha256: poolKey.sha256,
     onPodCreated: opts.onPodCreated as never,
+    onWaiting: opts.onWaiting,
   });
   let active: RunnerPodBackend = claim;
   return {

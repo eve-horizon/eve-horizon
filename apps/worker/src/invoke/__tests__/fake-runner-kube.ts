@@ -120,7 +120,7 @@ export class FakeRunnerKube implements RunnerKube {
       if (this.claim === 'progressing') {
         return (this.claimReads > this.claimReadyAfterReads
           ? { status: { conditions: [{ type: 'Ready', status: 'True' }], sandbox: { name: 'eve-runner-cold', podIPs: [ip] } } }
-          : { status: { conditions: [{ type: 'Ready', status: 'False', reason: 'SandboxNotReady' }], sandbox: { name: 'eve-runner-cold' } } }) as T;
+          : { status: { conditions: [{ type: 'Ready', status: 'False', reason: 'DependenciesNotReady' }], sandbox: { name: 'eve-runner-cold' } } }) as T;
       }
       const claim: ClaimLike = this.claim === 'ready'
         ? { status: { conditions: [{ type: 'Ready', status: 'True' }], sandbox: { name: 'eve-runner-x1', podIPs: [ip] } } }

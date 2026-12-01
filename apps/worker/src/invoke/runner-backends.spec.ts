@@ -155,6 +155,22 @@ describe('runner pod backends', () => {
     expect(timings[0]).toMatchObject({ backend: 'sandbox', ms: { fallback: null } });
   });
 
+  it('fails a cold claim whose pod cannot start with that pod\'s reason, and starts no second pod', async () => {
+    kube.claim = 'progressing';
+    kube.claimReadyAfterReads = 1_000;
+    vi.stubEnv('EVE_K8S_POD_READY_TIMEOUT', '100ms');
+    // The cold sandbox's pod, named after it: no node has room.
+    kube.created.push({ kind: 'Pod', metadata: { name: 'eve-runner-cold', namespace: 'eve-runners' } });
+    kube.podStatus = () => pendingStatus();
+    const waits: PodWait[] = [];
+    const outcome = await run({}, { waits });
+    expect(outcome.success).toBe(false);
+    expect(outcome.error).toMatch(/^runner_pod_not_ready: runner pod eve-runner-cold was not ready within 0s: not scheduled \(Unschedulable: /);
+    expect(podsCreated()).toEqual([{ kind: 'Pod', metadata: { name: 'eve-runner-cold', namespace: 'eve-runners' } }]);
+    expect(waits.map((w) => w.stage)).toContain('unscheduled');
+    expect(kube.deleted('sandboxclaims')).toHaveLength(1);
+  });
+
   it('times a claim given up for a plain pod apart from the egress check', async () => {
     kube.claim = 'pending';
     const timings: RunnerStartupTiming[] = [];
