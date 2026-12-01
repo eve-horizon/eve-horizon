@@ -274,19 +274,23 @@ Requires `Z_AI_API_KEY` (or `ZAI_API_KEY`). zai runs the one Claude Code
 install (`claude`) against Z.ai's Anthropic-compatible endpoint, as Z.ai's
 Claude Code guide sets it up:
 
-- `ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic` (`ZAI_ANTHROPIC_BASE_URL`
-  overrides it; the project's `ANTHROPIC_BASE_URL` and `Z_AI_BASE_URL` are not
-  read);
+- `ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic` (the project's
+  `ANTHROPIC_BASE_URL` and `Z_AI_BASE_URL` are not read);
 - `ANTHROPIC_AUTH_TOKEN` set to the Z.ai key (sent as a bearer token);
-- `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` set to GLM models
+- `ANTHROPIC_DEFAULT_{FABLE,OPUS,SONNET,HAIKU}_MODEL` set to GLM models
   (`ZAI_CLAUDE_CODE_MODELS` in `packages/shared/src/harnesses/adapters/zai.ts`),
   with the context window and request timeout Z.ai recommends;
+- `--model sonnet` (that tier's GLM model) unless `--model` or `ZAI_MODEL`
+  names one;
 - a per-job `CLAUDE_CONFIG_DIR` outside the checkout, as for claude, with no
   Claude credentials in it.
 
-The worker removes every Anthropic credential (`ANTHROPIC_API_KEY`,
-`CLAUDE_CODE_OAUTH_TOKEN`) from the final env, so none is sent to Z.ai.
-WebSearch and WebFetch are disallowed (Z.ai serves neither).
+Only the adapter routes zai: after env overrides, the worker and the agent
+runtime remove every other key that routes or authenticates Claude Code
+(`ANTHROPIC_*`, `CLAUDE_CODE_USE_*` such as Bedrock or Vertex, OAuth, the
+subagent model; `pinClaudeCodeRouting`), and eve-agent-cli refuses to start
+zai without Z.ai's base URL and token. WebSearch and WebFetch are disallowed
+(Z.ai serves neither).
 
 ### Gemini Harness
 

@@ -48,7 +48,7 @@ import {
   selectClaudeAuth,
   scrubClaudeAuthEnv,
   prepareClaudeRuntimeConfig,
-  scrubAnthropicCredentials,
+  pinClaudeCodeRouting,
   materializeClaudeCredentials,
   redactAuthDecision,
   readClaudeApiKeySource,
@@ -1980,8 +1980,8 @@ export class InvokeService implements OnModuleInit {
         Object.assign(harnessEnv, envOverrideResult.env);
         let claudeAuthFailureMessage: string | undefined;
         if (harness === 'zai') {
-          // Claude Code pointed at Z.ai: no Anthropic credential reaches it.
-          scrubAnthropicCredentials(harnessEnv);
+          // Claude Code pointed at Z.ai: only the adapter routes it.
+          pinClaudeCodeRouting(harnessEnv, options.env ?? {});
         }
         if (isClaudeHarness) {
           const { scrubbedKeys } = scrubClaudeAuthEnv(harnessEnv, claudeAuthDecision);

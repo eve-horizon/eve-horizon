@@ -68,16 +68,6 @@ describe('Claude-family adapter base URL passthrough', () => {
     expect(options.env?.ANTHROPIC_BASE_URL).toBe(ZAI_ANTHROPIC_BASE_URL);
   });
 
-  it('zai takes ZAI_ANTHROPIC_BASE_URL as an override', async () => {
-    const options = await zaiAdapter.buildOptions(
-      buildContext({
-        harness: 'zai',
-        env: { Z_AI_API_KEY: 'zai-key', ZAI_ANTHROPIC_BASE_URL: 'https://gateway.local/anthropic' },
-      }),
-    );
-    expect(options.env?.ANTHROPIC_BASE_URL).toBe('https://gateway.local/anthropic');
-  });
-
   it('zai runs Claude Code with the Z.ai key as its token, GLM models and a per-job config dir', async () => {
     const options = await zaiAdapter.buildOptions(
       buildContext({
@@ -87,14 +77,16 @@ describe('Claude-family adapter base URL passthrough', () => {
     );
     expect(options.env).toMatchObject({
       ANTHROPIC_AUTH_TOKEN: 'zai-key',
+      ANTHROPIC_DEFAULT_FABLE_MODEL: ZAI_CLAUDE_CODE_MODELS.fable,
       ANTHROPIC_DEFAULT_OPUS_MODEL: ZAI_CLAUDE_CODE_MODELS.opus,
       ANTHROPIC_DEFAULT_SONNET_MODEL: ZAI_CLAUDE_CODE_MODELS.sonnet,
       ANTHROPIC_DEFAULT_HAIKU_MODEL: ZAI_CLAUDE_CODE_MODELS.haiku,
       CLAUDE_CONFIG_DIR: '/tmp/job-home/.claude-runtime/zai/default',
     });
-    // No Anthropic key from the adapter, and never a Claude model.
+    // No Anthropic key from the adapter, and never a Claude model: the sonnet
+    // tier (a GLM model) unless a model is named.
     expect(options.env).not.toHaveProperty('ANTHROPIC_API_KEY');
-    expect(options.model).toBeUndefined();
+    expect(options.model).toBe('sonnet');
   });
 
   it('zai requires a Z.ai key', async () => {

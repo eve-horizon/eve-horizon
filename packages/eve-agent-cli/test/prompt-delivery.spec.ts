@@ -10,7 +10,11 @@ function context(harness: HarnessName): CliContext {
     prompt: PROMPT,
     permission: 'yolo',
     model: harness === 'gemini' ? 'gemini-2.5-pro' : undefined,
-    env: { PATH: process.env.PATH, OPENAI_API_KEY: 'sk-test' },
+    env: {
+      PATH: process.env.PATH,
+      OPENAI_API_KEY: 'sk-test',
+      ...(harness === 'zai' ? { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'zai-key' } : {}),
+    },
     workspace: '/workspace/repo',
   };
 }

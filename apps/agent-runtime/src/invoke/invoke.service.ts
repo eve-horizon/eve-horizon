@@ -128,7 +128,7 @@ import {
   createJobUserHome,
   selectClaudeAuth,
   scrubClaudeAuthEnv,
-  scrubAnthropicCredentials,
+  pinClaudeCodeRouting,
   prepareClaudeRuntimeConfig,
   materializeClaudeCredentials,
   redactAuthDecision,
@@ -1753,8 +1753,8 @@ export class InvokeService implements OnModuleInit {
     });
     Object.assign(adapterEnv, envOverrideResult.env);
     if (harnessName === 'zai') {
-      // Claude Code pointed at Z.ai: no Anthropic credential reaches it.
-      scrubAnthropicCredentials(adapterEnv);
+      // Claude Code pointed at Z.ai: only the adapter routes it.
+      pinClaudeCodeRouting(adapterEnv, harnessOptionsResolved.env ?? {});
     }
     if (isClaudeHarness) {
       const { scrubbedKeys } = scrubClaudeAuthEnv(adapterEnv, claudeAuthDecision);

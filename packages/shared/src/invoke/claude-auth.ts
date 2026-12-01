@@ -181,20 +181,42 @@ export function scrubClaudeAuthEnv(
 }
 
 /**
- * Anthropic credentials, removed from the final env of a Claude Code harness
- * that talks to another provider (zai), so none is sent to that endpoint.
+ * Whether an env key routes or authenticates Claude Code: the Anthropic API
+ * settings (ANTHROPIC_*: keys, tokens, base URL, models), the cloud-provider
+ * switches (CLAUDE_CODE_USE_BEDROCK, _VERTEX, _FOUNDRY, ...), OAuth, the
+ * subagent model, and Bedrock's bearer token.
  */
-export const ANTHROPIC_CREDENTIAL_ENV_KEYS = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_OAUTH_EXPIRES_AT'] as const;
+export function isClaudeCodeRoutingKey(key: string): boolean {
+  return /^ANTHROPIC_/.test(key)
+    || /^CLAUDE_CODE_USE_/.test(key)
+    || /^CLAUDE_CODE_OAUTH_/.test(key)
+    || key === 'CLAUDE_OAUTH_EXPIRES_AT'
+    || key === 'CLAUDE_CODE_SUBAGENT_MODEL'
+    || key === 'AWS_BEARER_TOKEN_BEDROCK';
+}
 
-export function scrubAnthropicCredentials(env: Record<string, string | undefined>): string[] {
-  const scrubbed: string[] = [];
-  for (const key of ANTHROPIC_CREDENTIAL_ENV_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(env, key)) {
+/**
+ * For Claude Code against another provider (zai): every routing or
+ * credential key is removed from `env`, then the adapter's own (`routing`)
+ * put back, so no project secret, env override or Anthropic credential can
+ * send the job, or the provider's key, anywhere else. Returns the keys
+ * removed.
+ */
+export function pinClaudeCodeRouting(
+  env: Record<string, string | undefined>,
+  routing: Record<string, string | undefined>,
+): string[] {
+  const removed: string[] = [];
+  for (const key of Object.keys(env)) {
+    if (isClaudeCodeRoutingKey(key) && !Object.prototype.hasOwnProperty.call(routing, key)) {
       delete env[key];
-      scrubbed.push(key);
+      removed.push(key);
     }
   }
-  return scrubbed;
+  for (const [key, value] of Object.entries(routing)) {
+    if (isClaudeCodeRoutingKey(key) && value !== undefined) env[key] = value;
+  }
+  return removed.sort();
 }
 
 export async function prepareClaudeRuntimeConfig(

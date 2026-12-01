@@ -3,10 +3,9 @@ import type { HarnessAdapter } from './types.js';
 import { mapReasoningForMode } from './reasoning.js';
 
 /**
- * Z.ai's Anthropic-compatible endpoint (docs.z.ai/devpack/tool/claude).
- * ZAI_ANTHROPIC_BASE_URL overrides it (another region, or a gateway); the
- * project's ANTHROPIC_BASE_URL is the Anthropic provider's and is not read,
- * nor Z_AI_BASE_URL (Z.ai's OpenAI-style endpoint).
+ * Z.ai's Anthropic-compatible endpoint (docs.z.ai/devpack/tool/claude). The
+ * project's ANTHROPIC_BASE_URL is the Anthropic provider's and Z_AI_BASE_URL
+ * is Z.ai's OpenAI-style endpoint: neither is read.
  */
 export const ZAI_ANTHROPIC_BASE_URL = 'https://api.z.ai/api/anthropic';
 
@@ -16,6 +15,7 @@ export const ZAI_ANTHROPIC_BASE_URL = 'https://api.z.ai/api/anthropic';
  * it is stripped before the request.
  */
 export const ZAI_CLAUDE_CODE_MODELS = {
+  fable: 'glm-5.4[1m]',
   opus: 'glm-5.4[1m]',
   sonnet: 'glm-5.4[1m]',
   haiku: 'glm-5.3-flash[1m]',
@@ -35,7 +35,7 @@ export const zaiAdapter: HarnessAdapter = {
   egressHosts: ['api.z.ai'],
   capabilities: {
     supports_model: true,
-    model_notes: 'Model override supported via ZAI_MODEL or --model (a GLM model ID; opus, sonnet and haiku map to GLM models).',
+    model_notes: 'Model override supported via ZAI_MODEL or --model (a GLM model ID; fable, opus, sonnet and haiku map to GLM models). Default: sonnet.',
     model_examples: ['glm-5.4', 'glm-5.3-flash', 'sonnet'],
     reasoning: {
       supported: true,
@@ -49,8 +49,9 @@ export const zaiAdapter: HarnessAdapter = {
     if (!apiKey) {
       throw new Error('Zai harness requires Z_AI_API_KEY environment variable');
     }
-    // Never a Claude model: CLAUDE_MODEL is not read here.
-    const model = ctx.invocation.harness_options?.model ?? (ctx.env.ZAI_MODEL || undefined);
+    // Never a Claude model: CLAUDE_MODEL is not read, and an explicit model
+    // (a tier alias by default) wins over ANTHROPIC_MODEL or a settings file.
+    const model = ctx.invocation.harness_options?.model ?? (ctx.env.ZAI_MODEL || 'sonnet');
     const variant = ctx.invocation.harness_options?.variant ?? ctx.invocation.variant;
     const reasoning = mapReasoningForMode(
       'thinking_tokens',
@@ -68,8 +69,9 @@ export const zaiAdapter: HarnessAdapter = {
       model,
       reasoning,
       env: {
-        ANTHROPIC_BASE_URL: ctx.env.ZAI_ANTHROPIC_BASE_URL || ZAI_ANTHROPIC_BASE_URL,
+        ANTHROPIC_BASE_URL: ZAI_ANTHROPIC_BASE_URL,
         ANTHROPIC_AUTH_TOKEN: apiKey,
+        ANTHROPIC_DEFAULT_FABLE_MODEL: ZAI_CLAUDE_CODE_MODELS.fable,
         ANTHROPIC_DEFAULT_OPUS_MODEL: ZAI_CLAUDE_CODE_MODELS.opus,
         ANTHROPIC_DEFAULT_SONNET_MODEL: ZAI_CLAUDE_CODE_MODELS.sonnet,
         ANTHROPIC_DEFAULT_HAIKU_MODEL: ZAI_CLAUDE_CODE_MODELS.haiku,

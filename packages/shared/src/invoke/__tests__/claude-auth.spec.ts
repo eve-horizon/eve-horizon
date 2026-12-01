@@ -10,7 +10,7 @@ import {
   prepareClaudeRuntimeConfig,
   redactAuthDecision,
   scrubClaudeAuthEnv,
-  scrubAnthropicCredentials,
+  pinClaudeCodeRouting,
   selectClaudeAuth,
 } from '../claude-auth.js';
 
@@ -275,16 +275,32 @@ describe('Claude runtime config materialization', () => {
   });
 });
 
-describe('scrubAnthropicCredentials', () => {
-  it('removes every Anthropic credential and keeps the rest (zai)', () => {
+describe('pinClaudeCodeRouting', () => {
+  it('keeps only the adapter routing for Claude Code against another provider (zai)', () => {
     const env: Record<string, string | undefined> = {
       ANTHROPIC_API_KEY: 'sk-ant-api',
       CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x',
+      CLAUDE_CODE_OAUTH_REFRESH_TOKEN: 'r',
       CLAUDE_OAUTH_EXPIRES_AT: '1',
+      CLAUDE_CODE_USE_BEDROCK: '1',
+      AWS_BEARER_TOKEN_BEDROCK: 'b',
+      ANTHROPIC_MODEL: 'claude-opus-5-5',
+      CLAUDE_CODE_SUBAGENT_MODEL: 'claude-opus-5-5',
+      ANTHROPIC_BASE_URL: 'https://elsewhere.example',
+      ANTHROPIC_AUTH_TOKEN: 'overridden',
+      GITHUB_TOKEN: 'gh',
+      AWS_REGION: 'eu-west-2',
+    };
+    const routing = { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'zai-key', CLAUDE_CONFIG_DIR: '/home/job/.claude-runtime/zai/default' };
+    expect(pinClaudeCodeRouting(env, routing)).toEqual([
+      'ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL', 'AWS_BEARER_TOKEN_BEDROCK', 'CLAUDE_CODE_OAUTH_REFRESH_TOKEN',
+      'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_SUBAGENT_MODEL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_OAUTH_EXPIRES_AT',
+    ]);
+    expect(env).toEqual({
+      ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
       ANTHROPIC_AUTH_TOKEN: 'zai-key',
       GITHUB_TOKEN: 'gh',
-    };
-    expect(scrubAnthropicCredentials(env)).toEqual(['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_OAUTH_EXPIRES_AT']);
-    expect(env).toEqual({ ANTHROPIC_AUTH_TOKEN: 'zai-key', GITHUB_TOKEN: 'gh' });
+      AWS_REGION: 'eu-west-2',
+    });
   });
 });
