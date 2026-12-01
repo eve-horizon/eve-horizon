@@ -33,7 +33,7 @@ your-repo/
 │           └── references/
 ├── skills.txt               # Manifest of skill sources
 ├── .agents/
-│   └── skills/              # Generated: by Eve in a job, by `eve skills install` locally (gitignored)
+│   └── skills/              # Generated: linked by Eve in a job, installed by `eve skills install` locally (gitignored)
 ├── .claude/
 │   └── skills -> ../.agents/skills  # Symlink when possible (gitignored)
 ├── AGENTS.md                # Optional repo-managed index (not auto-generated)
@@ -85,29 +85,36 @@ no longer installs skills itself.
 
 ### Fast job starts
 
-Skills should cost a job almost nothing: Eve copies the runtime skills into
-the workspace before any hook runs, from files already in the checkout. To keep
-it that way:
+Skills should cost a job almost nothing. Before any hook runs, Eve links (or
+copies) the job's runtime skills into `.agents/skills/` from files already in
+the checkout. To keep it that way:
 
-1. **Put what jobs need in AgentPacks** in `.eve/manifest.yaml` (`x-eve.packs`),
-   pinned by `.eve/packs.lock.yaml` (`eve project sync`). Jobs get these and
-   nothing else.
+1. **Declare what jobs need as AgentPacks** in `.eve/manifest.yaml`
+   (`x-eve.packs`) and commit `.eve/packs.lock.yaml` (`eve project sync`
+   writes it). In the default `skill_mode: runtime`, jobs get exactly these
+   packs. A pack keeps each skill at `skills/<name>/SKILL.md`; the simplest is
+   a local pack in the repo (`- source: ./packs/my-pack`).
 2. **Vendor remote packs.** Run `eve skills materialize manifest` and commit
-   `.eve/materialized-skills/`. Runtime reads that copy and never fetches; a
-   remote pack that is not vendored fails the job with a message saying to
-   vendor it. Re-run after changing a pack's ref.
+   `.eve/materialized-skills/`. Jobs read that copy and never fetch; a remote
+   pack that is not vendored fails the job with a message saying to vendor
+   it. Re-run after changing a pack's `ref`.
 3. **Never install skills in `.eve/hooks/on-clone.sh` or in a job.**
-   `eve skills install` is the developer command: it re-resolves every source,
-   fetches remote ones and runs the `skills` CLI per source. In a sandboxed
-   runner that is over a minute per job before the model starts.
-4. **Keep `skills.txt` for developers.** Its sources (for example
-   `eve-horizon/eve-skillpacks`) are for local checkouts; a job does not get
-   them. If a job needs one, make it a pinned pack instead.
-5. **Tell agents.** An `AGENTS.md` that says "run `eve skills install` first"
-   should add "skip it in an Eve job (`EVE_JOB_ID` is set)".
+   `eve skills install` is the developer command: it re-resolves every
+   source, fetches remote ones and installs each through the `skills` CLI. In
+   a sandboxed runner that adds over a minute to every job before the agent
+   starts.
+4. **Keep `skills.txt` for developers.** Remote `skills.txt` sources (such as
+   `eve-horizon/eve-skillpacks`) never reach jobs; local ones reach jobs only
+   in `skill_mode: software-engineering`. eve-skillpacks keeps its skills
+   outside a `skills/` directory, so it cannot be used as a pack: to give jobs
+   one of its skills, copy it into a local pack
+   (`packs/<pack>/skills/<name>/`).
+5. **Tell agents.** If `AGENTS.md` says "run `eve skills install` first", add
+   "in an Eve job (`EVE_JOB_ID` is set) skip it: the job's skills are already
+   in `.agents/skills/`, and `skills.txt` skills are not there".
 
-The job's `skills_materialized` lifecycle event (`eve job follow`) shows how
-many skills were materialized and how long it took.
+Each job logs a `skills_materialized` event (shown by `eve job follow`) with
+how many runtime skills it got and how long that took.
 
 ### Invoking Skills
 

@@ -67,15 +67,15 @@ This tests the full resolution pipeline against the fullstack-example's packs: t
 ls $FULLSTACK_DIR/packs/notes-ops/eve/pack.yaml
 # Expected: file exists
 
-# Verify skills.txt is removed (clean break)
-test ! -f $FULLSTACK_DIR/skills.txt && echo "PASS: skills.txt removed" || echo "FAIL: skills.txt still exists"
+# skills.txt holds developer skills only (jobs do not get them)
+grep -v '^#' $FULLSTACK_DIR/skills.txt
 
 # Verify manifest declares packs
 grep -A3 'packs:' $FULLSTACK_DIR/.eve/manifest.yaml
-# Expected: shows "- source: ./packs/notes-ops" and "- source: ../eve-software-factory"
+# Expected: shows "- source: ./packs/notes-ops" and "- source: eve-horizon/eve-software-factory" with a ref
 ```
 
-Run `eve agents sync` with `--local` against the fullstack-example:
+Run `eve project sync` (formerly `eve agents sync`) with `--local` against the fullstack-example:
 
 ```bash
 # Create or reuse the test project pointing at fullstack-example
@@ -112,7 +112,7 @@ cat $FULLSTACK_DIR/.eve/packs.lock.yaml
 
 **Expected lockfile contents:**
 - `project_slug: fstack`
-- `packs` array with two entries: `id: notes-ops`, `source: ./packs/notes-ops` and `id: software-factory`, `source: ../eve-software-factory`
+- `packs` array with two entries: `id: notes-ops`, `source: ./packs/notes-ops` and `id: software-factory`, `source: eve-horizon/eve-software-factory` with its 40-char `ref`
 - `effective.agents_count: 8` (project: mission_control + reviewer; notes-ops: notes_assistant + db_ops; software-factory: 4 agents)
 - `effective.teams_count: 3` (project + notes-ops + software-factory teams)
 - `effective.routes_count: 3` (route_default + route_notes + software-factory route)
@@ -187,8 +187,8 @@ eve job logs $JOB_ID
 
 **Expected:**
 - Job completes successfully
-- A `skills_materialized` lifecycle event shows the pack skills and a duration
-  of well under a second
+- A `skills_materialized` lifecycle event reports the skill count (5) and a
+  duration well under a second
 - On-clone hook runs (`[on-clone] Skills already materialized by runtime`) and
   installs nothing
 - The `notes-api-reference` skill and the four `factory-*` skills are in
@@ -199,8 +199,8 @@ eve job logs $JOB_ID
 
 - [ ] `skills` CLI is present at `/usr/local/bin/skills` in the worker pod
 - [ ] `openskills` is NOT present in the worker pod
-- [ ] `skills.txt` removed from fullstack-example (clean break)
-- [ ] `eve agents sync --local` resolves the inline pack without error
+- [ ] fullstack-example's `skills.txt` lists only developer skills, which jobs do not get
+- [ ] `eve project sync --local` resolves the inline pack without error
 - [ ] Lockfile written with correct agent/team/route counts
 - [ ] Pack agent slugs are prefixed with project slug
 - [ ] Project overlay merges on top of pack defaults (harness_profile override)
