@@ -1099,11 +1099,18 @@ export class InvokeService implements OnModuleInit {
           reason: 'auth_probe',
         });
       } else {
-        await timePhase('skills_materialize', () => materializeWorkspaceSkills(repoPath, {
+        const skillsStartedAt = Date.now();
+        const skills = await timePhase('skills_materialize', () => materializeWorkspaceSkills(repoPath, {
           skillMode: typeof effectiveInvocation.data?.skill_mode === 'string'
             ? effectiveInvocation.data.skill_mode
             : 'runtime',
         }));
+        const skillsMs = Date.now() - skillsStartedAt;
+        await this.logLifecycleEvent(effectiveInvocation.attemptId, 'workspace', 'log', {
+          kind: 'skills_materialized',
+          message: `Materialized ${skills.materialized.length} runtime skill(s) in ${skillsMs} ms`,
+          count: skills.materialized.length,
+        }, { duration_ms: skillsMs, success: true });
       }
 
       await timePhase('hooks', () => runAcquireHooks(repoPath, env, secretsFilePath, !hadRepoPath, lifecycleLogger, invocationWithOptions.attemptId));

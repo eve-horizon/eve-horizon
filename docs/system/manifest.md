@@ -353,8 +353,8 @@ x-eve:
     # Local pack
     - source: ./skillpacks/my-pack
 
-    # Remote pack (ref required for remote sources)
-    - source: eve-horizon/eve-skillpacks
+    # Remote pack (ref required for remote sources; skills under skills/<name>/)
+    - source: eve-horizon/eve-software-factory
       ref: 0123456789abcdef0123456789abcdef01234567
 
     # Per-pack override (optional)
