@@ -77,14 +77,14 @@ describe('runner pod builder', () => {
     const { container } = pod();
     expect(container.command).toEqual(RUNNER_CONTAINER_COMMAND);
     expect(container.args).toEqual(RUNNER_CONTAINER_ARGS);
-    expect(RUNNER_CONTAINER_ARGS.join(' ')).toContain('dist/runner/main.js');
+    expect(RUNNER_CONTAINER_ARGS.join(' ')).toContain('dist/runner/start.js');
   });
 
   // gVisor cannot load the image's execute-only binaries, so runner pods start
   // readable ones and preload the library that makes each process non-dumpable.
   it('starts readable binaries with the non-dumpable preload, in pods and warm-pool templates', () => {
     expect(RUNNER_CONTAINER_COMMAND).toEqual(['/usr/bin/tini', '--', '/usr/local/bin/eve-worker-entrypoint']);
-    expect(RUNNER_CONTAINER_ARGS).toEqual(['/usr/local/bin/node', '--disable-sigusr1', 'dist/runner/main.js']);
+    expect(RUNNER_CONTAINER_ARGS).toEqual(['/usr/local/bin/node', '--disable-sigusr1', 'dist/runner/start.js']);
     expect([...RUNNER_CONTAINER_COMMAND, ...RUNNER_CONTAINER_ARGS].join(' ')).not.toContain('/usr/local/libexec/');
     const preload = { name: 'LD_PRELOAD', value: RUNNER_NODUMP_LIBRARY };
     expect(RUNNER_NODUMP_LIBRARY).toBe('/usr/local/lib/eve/eve-nodump.so');

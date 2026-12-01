@@ -141,6 +141,7 @@ import { CHECKOUT_SETTINGS_RULE, holdCheckoutSettings } from '@eve/shared';
 import { selectedCodexAuth, type CodexAuthSelection } from '@eve/shared';
 import { dispatchToRunnerPod, runnerApiUrl, type RunnerOutcome } from './runner-dispatch.js';
 import { orgFsPodMount } from './org-fs-plan.js';
+import { resolveEveAgentCliCommand, type EveAgentCliCommand } from './eve-agent-cli-command.js';
 import { buildSanitizedHarnessEnv, buildAppApiEnvVars, mintJobAppLinkTokens } from '@eve/shared';
 import { GitWorkspace, type GitAuth as GitWorkspaceAuth } from '@eve/shared';
 import { resolveProjectSecrets, mintJobToken, updateSecret } from '@eve/shared';
@@ -2442,30 +2443,9 @@ export class InvokeService implements OnModuleInit {
     );
   }
 
-  private async resolveEveAgentCliCommand(): Promise<{
-    binary: string;
-    prefixArgs: string[];
-  }> {
-    if (process.env.EVE_AGENT_CLI_PATH) {
-      return { binary: process.env.EVE_AGENT_CLI_PATH, prefixArgs: [] };
-    }
-
-    const candidate = path.resolve(
-      process.cwd(),
-      '..',
-      '..',
-      'packages',
-      'eve-agent-cli',
-      'dist',
-      'index.js',
-    );
-
-    try {
-      await fs.stat(candidate);
-      return { binary: process.execPath, prefixArgs: [candidate] };
-    } catch {
-      return { binary: 'eve-agent-cli', prefixArgs: [] };
-    }
+  /** A method so tests can stub it (eve-agent-cli-command.ts). */
+  private resolveEveAgentCliCommand(): Promise<EveAgentCliCommand> {
+    return resolveEveAgentCliCommand();
   }
 
   /**

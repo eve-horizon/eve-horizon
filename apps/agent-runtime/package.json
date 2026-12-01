@@ -5,7 +5,7 @@
   "private": true,
   "scripts": {
     "build": "nest build",
-    "dev": "nest start --watch",
+    "dev": "EVE_AGENT_CLI_UNBUNDLED=1 nest start --watch",
     "start": "node dist/main.js",
     "test": "vitest"
   },
