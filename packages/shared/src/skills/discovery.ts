@@ -438,7 +438,7 @@ function vendoredPackSkillSource(
   }
   const id = buildSkillSourceId(entry.source, entry.ref);
   const match = index.sources.find((s) => s.id === id && s.source === entry.source && s.ref === entry.ref);
-  const root = path.join(projectRoot, MATERIALIZED_SKILLS_DIR);
+  const root = path.resolve(projectRoot, MATERIALIZED_SKILLS_DIR);
   if (!match) {
     throw new Error(`Missing vendored runtime skills for ${entry.source}@${entry.ref} in ${root}. ${VENDOR_AGAIN}`);
   }
@@ -452,8 +452,9 @@ function vendoredPackSkillSource(
     resolvedRoot: root,
     installAgents: normalizeInstallAgents(entry.install_agents ?? fallbackInstallAgents),
     skills: match.skills.map((skill) => {
-      const skillPath = path.resolve(root, skill.materialized_path);
-      if (!skillPath.startsWith(packDir) || sanitizeSkillName(skill.install_name) !== skill.install_name) {
+      const skillPath = path.resolve(root, String(skill.materialized_path));
+      const nameOk = typeof skill.install_name === 'string' && sanitizeSkillName(skill.install_name) === skill.install_name;
+      if (!skillPath.startsWith(packDir) || !nameOk) {
         throw new Error(`Invalid vendored skill "${skill.install_name}" (${skill.materialized_path}) for ${entry.source}@${entry.ref}. ${VENDOR_AGAIN}`);
       }
       let discovered: DiscoveredSkill;

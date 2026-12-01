@@ -99,6 +99,20 @@ describe('runtime skills from a vendored remote pack', () => {
     await expect(materializeWorkspaceSkills(root)).rejects.toThrow(/missing or invalid.*eve skills materialize manifest/);
   });
 
+  it('reads the vendored copy only when asked for runtime mode', async () => {
+    const root = project(true);
+    roots.push(root);
+    await expect(resolveManifestSkillSources(root, {})).rejects.toThrow('fetched a remote pack');
+    expect(resolvePack).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts a relative project root', async () => {
+    const root = project(true);
+    roots.push(root);
+    const result = await materializeWorkspaceSkills(path.relative(process.cwd(), root));
+    expect(result.materialized.map((m) => m.installName)).toEqual(['alpha']);
+  });
+
   it('fetches as before outside runtime mode (vendoring reads the pack fresh)', async () => {
     const root = project(true);
     roots.push(root);
