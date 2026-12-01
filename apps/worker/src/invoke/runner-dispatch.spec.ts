@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runInRunnerPod, runnerApiUrl, type RunnerPodBackend } from './runner-dispatch.js';
+import { positiveMs, runInRunnerPod, runnerApiUrl, type RunnerPodBackend } from './runner-dispatch.js';
 
 /**
  * The worker records a runner attempt only once the runner's pushed result
@@ -146,5 +146,14 @@ describe('the API URL a runner reports to', () => {
     expect(runnerApiUrl()).toBe('http://eve-api.eve.svc.cluster.local:4701');
     vi.stubEnv('EVE_API_APP_URL', 'https://api.eve.example');
     expect(runnerApiUrl()).toBe('https://api.eve.example');
+  });
+});
+
+describe('millisecond settings', () => {
+  it('takes whole milliseconds or a duration, and falls back on anything else', () => {
+    expect(positiveMs('3000', 5000)).toBe(3000);
+    expect(positiveMs('5s', 1)).toBe(5000);
+    expect(positiveMs('250ms', 1)).toBe(250);
+    for (const bad of [undefined, '', '  ', '0', 'soon', '-5', '5 s']) expect(positiveMs(bad, 5000)).toBe(5000);
   });
 });

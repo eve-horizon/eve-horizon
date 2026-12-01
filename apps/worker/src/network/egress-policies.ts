@@ -339,7 +339,9 @@ export class EgressPolicies {
   async ensureRunnersForDispatch(projectId: string): Promise<'current' | 'written'> {
     // On every runner job's start path: reads that do not depend on each
     // other run together, and a write happens only when a set is not current.
-    const [profile, allowHosts] = await Promise.all([this.profile(projectId), this.allowHostsProfile(projectId)]);
+    // A profile that cannot be read could be strict: refuse rather than run the job against an older set.
+    const [profile, allowHosts] = await Promise.all([this.profile(projectId), this.allowHostsProfile(projectId)])
+      .catch((error: unknown) => { throw new RunnerEgressSyncError(projectId, error); });
     const provider = egressFqdnProvider();
     if (allowHosts === 'strict' && provider === 'none') {
       await this.recordAllowHosts(projectId, provider, 0, { scope: 'dispatch' });
@@ -357,13 +359,12 @@ export class EgressPolicies {
         const wanted = runnerEgressPolicies(namespace, projectId, profile, extras, settings, allowHosts)
           .map(withSpecHash)
           .map((p) => `${p.metadata.name}@${p.metadata.labels[SPEC_HASH_LABEL]}`);
-        const [held, heldFqdn] = await Promise.all([
-          this.k8s.listNetworkPolicies(namespace, runnerSelector(projectId)),
-          fqdn ? this.k8s.listFqdnNetworkPolicies(namespace, runnerFqdnSelector(projectId)) : Promise.resolve([]),
-        ]);
+        const held = await this.k8s.listNetworkPolicies(namespace, runnerSelector(projectId));
         if (!sameSet(wanted, held.map((p) => `${p.name}@${p.labels[SPEC_HASH_LABEL] ?? ''}`))) return false;
         if (!fqdn) return true;
+        // Read only when the set is current, as before: a stale set is rewritten even if this list would fail.
         const wantedFqdn = runnerFqdnPolicies(namespace, projectId, hosts).map((p) => p.metadata.name);
+        const heldFqdn = await this.k8s.listFqdnNetworkPolicies(namespace, runnerFqdnSelector(projectId));
         return sameSet(wantedFqdn, heldFqdn.map((p) => p.name));
       }));
       if (current.every(Boolean)) return 'current';

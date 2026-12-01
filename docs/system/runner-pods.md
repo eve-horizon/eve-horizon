@@ -159,6 +159,7 @@ whatever happens; a cancelled job's pod with a 5 s grace period.
 | `EVE_API_APP_URL` | `http://eve-api.eve.svc.cluster.local:4701` | The API URL a runner reports to (as apps do): the API's public port, by a name that resolves from the runner namespace. Never the worker's own `EVE_API_URL`; a single-label host is qualified with the platform namespace. |
 | `EVE_RUNNER_NAMESPACE` | `eve-runners` | Where runner pods, templates and claims live. When it does not exist, dispatch fails with "The runner namespace … does not exist" and the k8s/base files to apply. |
 | `EVE_SANDBOX_CLAIM_TIMEOUT` | `10s` | How long a claim may take to be Ready before the plain-pod fallback. |
+| `EVE_SANDBOX_CLAIM_HEALTH_TIMEOUT_MS` | `5000` | How long a claimed pod has to answer `/health` before the claim is dropped for a fresh pod (a pod on a node being reclaimed stays Ready to the API but drops traffic). |
 | `EVE_RUNNER_PODS_ONLY` | unset | `true`: every project's job code in runner pods. |
 
 ## Start-up: where the time goes
@@ -172,6 +173,7 @@ receipt carries it as `startup`, a split of `orchestrator_ms`
 | Phase | From → to | Source |
 |---|---|---|
 | `prepare_ms` | claimed → the worker begins dispatch | worker clock vs the claim |
+| `handoff_ms` | claimed → the worker receives the job (the orchestrator's part of `prepare_ms`; `pod_timing.ms.worker` is the rest) | worker clock vs the claim |
 | `egress_ms` | dispatch → create sent (runner egress policies, backend choice) | worker clock |
 | `create_ms` | create sent → accepted | worker clock |
 | `ready_ms` | create sent → pod (or claim) seen Ready | worker clock |

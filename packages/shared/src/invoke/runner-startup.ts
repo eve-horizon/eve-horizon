@@ -83,7 +83,7 @@ export interface RunnerStartupTiming {
    */
   ms: {
     /** Received to dispatch begun: the worker's preparation (secrets, token, context). */
-    prepare: number | null;
+    worker: number | null;
     /** Dispatch begun to create sent: egress policies and backend choice. */
     egress: number | null;
     /** Create sent to accepted. */
@@ -216,7 +216,7 @@ export function runnerStartupTiming(input: {
     ...(input.fallback ? { fallback: input.fallback } : {}),
     at,
     ms: {
-      prepare: span(marks.received, marks.dispatch),
+      worker: span(marks.received, marks.dispatch),
       egress: span(marks.dispatch, marks.createRequested),
       create: span(marks.createRequested, marks.created),
       ready: span(marks.createRequested, marks.readySeen),

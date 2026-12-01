@@ -35,7 +35,7 @@ import {
   type RunnerSubmit,
 } from '@eve/shared';
 import { createPlainPodBackend, type PodCreatedMeta, type RunnerPodPlan, type RunnerPodStartup } from './k8s-runner.js';
-import { runnerKube } from './runner-kube.js';
+import { parseDurationMs, runnerKube } from './runner-kube.js';
 import {
   SandboxClaimUnavailable,
   createSandboxClaimBackend,
@@ -164,13 +164,26 @@ export async function runInRunnerPod(submit: RunnerSubmit, deps: RunnerDispatchD
   }
 }
 
-/** Whether the runner at `ip` answers /health within `budgetMs` (tries 250 ms apart, each with a 1 s deadline). */
+/** A millisecond setting: a whole number of ms, or a duration (`5s`); `fallback` when unset or invalid. */
+export function positiveMs(value: string | undefined, fallback: number): number {
+  const text = value?.trim();
+  if (!text) return fallback;
+  if (/^\d+$/.test(text)) return Number(text) > 0 ? Number(text) : fallback;
+  try {
+    const ms = parseDurationMs(text, 'duration');
+    return ms > 0 ? ms : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Whether the runner at `ip` answers /health within `budgetMs` (tries 250 ms apart, each with up to a 2 s deadline). */
 export async function runnerAnswers(ip: string, budgetMs: number, signal?: AbortSignal): Promise<boolean> {
   const until = Date.now() + budgetMs;
   for (;;) {
     signal?.throwIfAborted();
     try {
-      const deadline = AbortSignal.timeout(Math.max(1, Math.min(1000, until - Date.now())));
+      const deadline = AbortSignal.timeout(Math.max(1, Math.min(2000, until - Date.now())));
       if ((await fetch(`http://${ip}:${RUNNER_PORT}/health`, { method: 'GET', signal: signal ? AbortSignal.any([signal, deadline]) : deadline })).ok) return true;
     } catch {
       signal?.throwIfAborted();
@@ -300,7 +313,7 @@ async function runnerBackendFor(
         // A warm pod whose node is going away (a spot VM reclaimed, say) is
         // Ready to the API but drops traffic: one that does not answer soon
         // is given up for a fresh pod, as for any other unusable claim.
-        const budgetMs = parseInt(process.env.EVE_SANDBOX_CLAIM_HEALTH_TIMEOUT_MS ?? '5000', 10);
+        const budgetMs = positiveMs(process.env.EVE_SANDBOX_CLAIM_HEALTH_TIMEOUT_MS, 5000);
         if (!(await runnerAnswers(pod.ip, budgetMs, signal))) {
           throw new SandboxClaimUnavailable(`claimed pod ${pod.podName} at ${pod.ip} did not answer /health within ${budgetMs}ms`);
         }

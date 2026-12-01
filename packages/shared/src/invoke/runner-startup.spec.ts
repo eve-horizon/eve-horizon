@@ -36,7 +36,7 @@ describe('runner start-up timing', () => {
     });
     expect(timing).toMatchObject({ backend: 'pod', runner_class: 'job', workspace: 'emptyDir', warm: false, node: 'node-a', requested: { cpu: '250m', memory: '512Mi' } });
     expect(timing.ms).toEqual({
-      prepare: 500, egress: 1100, create: 100, ready: 8400, schedule: 1000, volume: 2000, init: 0, pull: 2500, start: 3000, boot: 2000,
+      worker: 500, egress: 1100, create: 100, ready: 8400, schedule: 1000, volume: 2000, init: 0, pull: 2500, start: 3000, boot: 2000,
       health: 20, submit: 30, total: 9550,
     });
     expect(timing.at.scheduled).toBe(t(2));
