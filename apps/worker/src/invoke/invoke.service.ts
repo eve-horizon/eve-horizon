@@ -1848,11 +1848,12 @@ export class InvokeService implements OnModuleInit {
             ? effectiveInvocation.data.skill_mode
             : 'runtime',
         });
+        const skillsMs = Date.now() - skillsStartedAt;
         await this.logLifecycleEvent(effectiveInvocation.attemptId, 'workspace', 'log', {
           kind: 'skills_materialized',
+          message: `Materialized ${skills.materialized.length} runtime skill(s) in ${skillsMs} ms`,
           count: skills.materialized.length,
-          ms: Date.now() - skillsStartedAt,
-        });
+        }, { duration_ms: skillsMs, success: true });
       }
 
       // Run workspace hooks (on-clone/on-reuse + on-acquire)
