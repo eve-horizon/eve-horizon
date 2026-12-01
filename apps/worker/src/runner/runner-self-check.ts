@@ -27,7 +27,7 @@ export function tcpReachable(host: string, port: number, timeoutMs = 1500): Prom
  * takes once. It is always written before job code starts, `off` (or no
  * mode) included, so job code, which holds the same token, finds the slot
  * taken; when the write fails the job does not run. A network error or a 5xx
- * is retried once; a 409 on that retry means the first write landed (job
+ * is retried (three times, backing off); a 409 on a retry means an earlier write landed (job
  * code cannot have run yet), so it counts as recorded. Under `enforce` (the
  * project's strict profile) a connection that opens fails the job with
  * "egress policy not enforced"; under `audit` the job runs; `off` skips the
@@ -36,25 +36,32 @@ export function tcpReachable(host: string, port: number, timeoutMs = 1500): Prom
 export function egressSelfCheck(opts: {
   probe?: (host: string, port: number) => Promise<boolean>;
   kubernetesHost?: string;
-  /** Wait before the one retry of the write. */
-  retryDelayMs?: number;
+  /**
+   * Waits before each retry of the write. A just-claimed warm pod can lose
+   * its way to the API for a moment (its project's egress rules taking
+   * effect, a DNS or proxy blip): three retries over about 3.5 s ride that
+   * out, where one retry after 1 s did not always.
+   */
+  retryDelaysMs?: readonly number[];
 } = {}): RunnerSelfCheck {
   const probe = opts.probe ?? tcpReachable;
-  const retryDelayMs = opts.retryDelayMs ?? 1000;
+  const retryDelaysMs = opts.retryDelaysMs ?? [500, 1000, 2000];
   const record = async (client: Pick<RunnerApiClient, 'updateRuntimeMeta'>, report: Record<string, unknown>) => {
-    try {
-      await client.updateRuntimeMeta({ self_check: report });
-    } catch (err) {
-      // A refusal (4xx) is final, a 409 on the first write included: something else wrote the slot.
-      if (err instanceof RunnerApiError && err.status < 500) throw err;
-      console.warn(`[runner] Recording the self-check failed (${err instanceof Error ? err.message : String(err)}); retrying once`);
-      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    for (let attempt = 0; ; attempt++) {
       try {
         await client.updateRuntimeMeta({ self_check: report });
-      } catch (retryErr) {
-        // The first write reached the API after all; no job code has run to take the slot.
-        if (retryErr instanceof RunnerApiError && retryErr.status === 409) return;
-        throw retryErr;
+        return;
+      } catch (err) {
+        // A refusal (4xx) is final, a 409 on the first write included: something
+        // else wrote the slot. A 409 on a retry means an earlier write landed
+        // after all; no job code has run to take the slot.
+        if (err instanceof RunnerApiError && err.status < 500) {
+          if (attempt > 0 && err.status === 409) return;
+          throw err;
+        }
+        if (attempt >= retryDelaysMs.length) throw err;
+        console.warn(`[runner] Recording the self-check failed (${err instanceof Error ? err.message : String(err)}); retry ${attempt + 1} of ${retryDelaysMs.length}`);
+        await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
       }
     }
   };

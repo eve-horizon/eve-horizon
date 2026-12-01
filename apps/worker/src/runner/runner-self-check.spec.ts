@@ -59,11 +59,11 @@ describe('runner egress self-check', () => {
     expect(probe).not.toHaveBeenCalled();
   });
 
-  it('retries the write once on a network error or a 5xx, and runs the job when the retry lands', async () => {
+  it('retries the write on a network error or a 5xx, and runs the job when a retry lands', async () => {
     for (const first of [new TypeError('fetch failed'), new RunnerApiError('runner runtime-meta failed [503]: ', 503)]) {
       const c = client();
       c.updateRuntimeMeta.mockRejectedValueOnce(first);
-      const check = egressSelfCheck({ probe: async () => false, kubernetesHost: '10.0.0.1', retryDelayMs: 0 });
+      const check = egressSelfCheck({ probe: async () => false, kubernetesHost: '10.0.0.1', retryDelaysMs: [0, 0, 0] });
       expect(await check(submit('enforce'), c as never), first.message).toBeNull();
       expect(c.updateRuntimeMeta).toHaveBeenCalledTimes(2);
     }
@@ -74,29 +74,38 @@ describe('runner egress self-check', () => {
     c.updateRuntimeMeta
       .mockRejectedValueOnce(new RunnerApiError('runner runtime-meta failed [502]: ', 502))
       .mockRejectedValueOnce(new RunnerApiError('runner runtime-meta failed [409]: already reported', 409));
-    expect(await egressSelfCheck({ probe: async () => false, kubernetesHost: '10.0.0.1', retryDelayMs: 0 })(submit('audit'), c as never)).toBeNull();
+    expect(await egressSelfCheck({ probe: async () => false, kubernetesHost: '10.0.0.1', retryDelaysMs: [0, 0, 0] })(submit('audit'), c as never)).toBeNull();
     // The check's own result still decides under enforce.
     const reachable = client();
     reachable.updateRuntimeMeta
       .mockRejectedValueOnce(new TypeError('fetch failed'))
       .mockRejectedValueOnce(new RunnerApiError('runner runtime-meta failed [409]: already reported', 409));
-    const refusal = await egressSelfCheck({ probe: async () => true, kubernetesHost: '10.0.0.1', retryDelayMs: 0 })(submit('enforce'), reachable as never);
+    const refusal = await egressSelfCheck({ probe: async () => true, kubernetesHost: '10.0.0.1', retryDelaysMs: [0, 0, 0] })(submit('enforce'), reachable as never);
     expect(refusal?.error_code).toBe('egress_not_enforced');
   });
 
-  it('does not retry a refusal, nor accept a 409 on the first write, and fails when the retry fails too', async () => {
+  it('does not retry a refusal, nor accept a 409 on the first write, and fails when every retry fails', async () => {
     for (const status of [409, 400, 403]) {
       const c = client();
       c.updateRuntimeMeta.mockRejectedValue(new RunnerApiError(`runner runtime-meta failed [${status}]: `, status));
-      const refusal = await egressSelfCheck({ probe: async () => false, kubernetesHost: '10.0.0.1', retryDelayMs: 0 })(submit('audit'), c as never);
+      const refusal = await egressSelfCheck({ probe: async () => false, kubernetesHost: '10.0.0.1', retryDelaysMs: [0, 0, 0] })(submit('audit'), c as never);
       expect(refusal?.error_code, String(status)).toBe('self_check_not_recorded');
       expect(c.updateRuntimeMeta).toHaveBeenCalledTimes(1);
     }
     const c = client();
     c.updateRuntimeMeta.mockRejectedValue(new RunnerApiError('runner runtime-meta failed [503]: ', 503));
-    const refusal = await egressSelfCheck({ probe: async () => false, kubernetesHost: '10.0.0.1', retryDelayMs: 0 })(submit('off'), c as never);
+    const refusal = await egressSelfCheck({ probe: async () => false, kubernetesHost: '10.0.0.1', retryDelaysMs: [0, 0, 0] })(submit('off'), c as never);
     expect(refusal?.error_code).toBe('self_check_not_recorded');
-    expect(c.updateRuntimeMeta).toHaveBeenCalledTimes(2);
+    expect(c.updateRuntimeMeta).toHaveBeenCalledTimes(4);
+  });
+
+  it('rides out a blip longer than one retry: two network errors, then the write lands', async () => {
+    const c = client();
+    c.updateRuntimeMeta
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockRejectedValueOnce(new TypeError('fetch failed'));
+    expect(await egressSelfCheck({ probe: async () => false, kubernetesHost: '10.0.0.1', retryDelaysMs: [0, 0, 0] })(submit('enforce'), c as never)).toBeNull();
+    expect(c.updateRuntimeMeta).toHaveBeenCalledTimes(3);
   });
 
   it.each(['enforce', 'audit', 'off'] as const)('fails the job under %s when the self-check cannot be recorded', async (mode) => {
