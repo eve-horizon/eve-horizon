@@ -1753,8 +1753,9 @@ export class InvokeService implements OnModuleInit {
     });
     Object.assign(adapterEnv, envOverrideResult.env);
     if (harnessName === 'zai') {
-      // Claude Code pointed at Z.ai: only the adapter routes it.
-      pinClaudeCodeRouting(adapterEnv, harnessOptionsResolved.env ?? {});
+      // Claude Code pointed at Z.ai: only the adapter routes it. Names only.
+      const removed = pinClaudeCodeRouting(adapterEnv, harnessOptionsResolved.env ?? {});
+      if (removed.length > 0) console.log(`[zai] ${invocationWithOptions.attemptId}: removed Claude Code routing env (only the zai adapter routes zai): ${removed.join(', ')}`);
     }
     if (isClaudeHarness) {
       const { scrubbedKeys } = scrubClaudeAuthEnv(adapterEnv, claudeAuthDecision);

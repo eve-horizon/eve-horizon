@@ -128,6 +128,7 @@ export {
   selectClaudeAuth,
   scrubClaudeAuthEnv,
   isClaudeCodeRoutingKey,
+  CLAUDE_CODE_PROVIDER_SWITCHES,
   pinClaudeCodeRouting,
   prepareClaudeRuntimeConfig,
   materializeClaudeCredentials,

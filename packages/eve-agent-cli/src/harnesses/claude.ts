@@ -1,4 +1,4 @@
-import { CHECKOUT_SETTINGS_ENV, normalizeClaudeCodeModelAlias, resolveClaudeConfigDir, strictClaudeSettingsArgs } from '@eve/shared';
+import { CHECKOUT_SETTINGS_ENV, CLAUDE_CODE_PROVIDER_SWITCHES, normalizeClaudeCodeModelAlias, resolveClaudeConfigDir, strictClaudeSettingsArgs } from '@eve/shared';
 import type { CliHarnessAdapter, CliContext, HarnessCommand } from './types';
 
 const CLAUDE_ARGS = ['--print', '--verbose', '--output-format', 'stream-json'];
@@ -41,7 +41,7 @@ function buildClaudeFamilyCommand(
       throw new Error(`${opts.name} needs ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN for its provider (set by the ${opts.name} adapter)`);
     }
     for (const key of Object.keys(env)) {
-      if (key === 'ANTHROPIC_API_KEY' || /^CLAUDE_CODE_(OAUTH|USE)_/.test(key)) delete env[key];
+      if (key === 'ANTHROPIC_API_KEY' || /^CLAUDE_CODE_OAUTH_/.test(key) || CLAUDE_CODE_PROVIDER_SWITCHES.includes(key)) delete env[key];
     }
   }
   if (!ctx.configDirResolved || !env.CLAUDE_CONFIG_DIR) {

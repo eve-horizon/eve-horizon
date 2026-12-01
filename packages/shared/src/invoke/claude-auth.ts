@@ -181,14 +181,28 @@ export function scrubClaudeAuthEnv(
 }
 
 /**
+ * Claude Code's provider switches (CLAUDE_CODE_USE_*): the ones that send it
+ * somewhere other than ANTHROPIC_BASE_URL. Other CLAUDE_CODE_USE_* names are
+ * feature flags and are left alone.
+ */
+export const CLAUDE_CODE_PROVIDER_SWITCHES: readonly string[] = [
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+  'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+  'CLAUDE_CODE_USE_MANTLE',
+  'CLAUDE_CODE_USE_GATEWAY',
+];
+
+/**
  * Whether an env key routes or authenticates Claude Code: the Anthropic API
- * settings (ANTHROPIC_*: keys, tokens, base URL, models), the cloud-provider
- * switches (CLAUDE_CODE_USE_BEDROCK, _VERTEX, _FOUNDRY, ...), OAuth, the
- * subagent model, and Bedrock's bearer token.
+ * settings (ANTHROPIC_*: keys, tokens, base URL, models), the provider
+ * switches, OAuth, the subagent model, and Bedrock's bearer token.
  */
 export function isClaudeCodeRoutingKey(key: string): boolean {
   return /^ANTHROPIC_/.test(key)
-    || /^CLAUDE_CODE_USE_/.test(key)
+    || CLAUDE_CODE_PROVIDER_SWITCHES.includes(key)
     || /^CLAUDE_CODE_OAUTH_/.test(key)
     || key === 'CLAUDE_OAUTH_EXPIRES_AT'
     || key === 'CLAUDE_CODE_SUBAGENT_MODEL'

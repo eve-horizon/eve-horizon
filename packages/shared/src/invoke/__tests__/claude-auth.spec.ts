@@ -290,6 +290,7 @@ describe('pinClaudeCodeRouting', () => {
       ANTHROPIC_AUTH_TOKEN: 'overridden',
       GITHUB_TOKEN: 'gh',
       AWS_REGION: 'eu-west-2',
+      CLAUDE_CODE_USE_NATIVE_FILE_SEARCH: '1',
     };
     const routing = { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'zai-key', CLAUDE_CONFIG_DIR: '/home/job/.claude-runtime/zai/default' };
     expect(pinClaudeCodeRouting(env, routing)).toEqual([
@@ -301,6 +302,8 @@ describe('pinClaudeCodeRouting', () => {
       ANTHROPIC_AUTH_TOKEN: 'zai-key',
       GITHUB_TOKEN: 'gh',
       AWS_REGION: 'eu-west-2',
+      // A feature flag, not a provider switch.
+      CLAUDE_CODE_USE_NATIVE_FILE_SEARCH: '1',
     });
   });
 });
