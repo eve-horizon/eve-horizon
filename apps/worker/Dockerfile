@@ -336,6 +336,29 @@ COPY --from=build /app/packages/cli/package.json ./packages/cli/
 # Link CLIs globally
 RUN ln -s /app/packages/cli/bin/eve.js /usr/local/bin/eve
 
+# V8 compile caches for the runner and agent CLI bundles: dist/runner/start.js
+# and the CLI's bin load each bundle with its cache, so a start skips
+# compiling it. Node keys a cache by the user that runs it, so it is filled as
+# `node` (the runner starts until it listens, the CLI prints its help), then
+# handed back to root and made read-only: job code, which runs as `node` too,
+# must never be able to write a cache another process would run. The build
+# fails unless `node` gets a hit on both.
+ARG RUNNER_CACHE=/app/apps/worker/dist/runner/.compile-cache
+ARG CLI_CACHE=/app/packages/eve-agent-cli/dist/.compile-cache
+ARG RUN_RUNNER_UNTIL_LISTENING="const h = require('node:http'), listen = h.Server.prototype.listen; h.Server.prototype.listen = function () { this.once('listening', () => process.exit(0)); return listen.apply(this, arguments); }; require('./dist/runner/start.js');"
+RUN install -d -o node -g node "$RUNNER_CACHE" "$CLI_CACHE"
+USER node
+RUN cd /app/apps/worker \
+    && WORKER_PORT=0 EVE_REQUIRE_ENVIRON_PROTECTION=false timeout 120 node --disable-sigusr1 -e "$RUN_RUNNER_UNTIL_LISTENING" \
+    && timeout 60 node /app/packages/eve-agent-cli/bin/eve-agent-cli.js --help > /dev/null
+USER root
+RUN chown -R root:root "$RUNNER_CACHE" "$CLI_CACHE" && chmod -R a+rX,go-w "$RUNNER_CACHE" "$CLI_CACHE"
+USER node
+RUN cd /app/apps/worker \
+    && WORKER_PORT=0 EVE_REQUIRE_ENVIRON_PROTECTION=false NODE_DEBUG_NATIVE=COMPILE_CACHE timeout 120 node --disable-sigusr1 -e "$RUN_RUNNER_UNTIL_LISTENING" 2>&1 >/dev/null | grep -q 'main.bundle.js was accepted' \
+    && NODE_DEBUG_NATIVE=COMPILE_CACHE timeout 60 node /app/packages/eve-agent-cli/bin/eve-agent-cli.js --help 2>&1 >/dev/null | grep -q 'index.bundle.js was accepted'
+USER root
+
 WORKDIR /app/apps/worker
 USER node
 # Use tini as init system for proper zombie reaping and signal forwarding

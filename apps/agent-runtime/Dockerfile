@@ -109,6 +109,20 @@ COPY --from=build /app/packages/cli/dist ./packages/cli/dist
 COPY --from=build /app/packages/cli/bin ./packages/cli/bin
 COPY --from=build /app/packages/cli/package.json ./packages/cli/
 RUN ln -sf /app/packages/eve-agent-cli/bin/eve-agent-cli.js /usr/local/bin/eve-agent-cli
+# V8 compile cache for the agent CLI bundle: the CLI's bin loads the bundle
+# with it, so a start skips compiling it. Node keys a cache by the user that
+# runs it, so it is filled as `node`, then handed back to root and made
+# read-only (job code runs as `node` too). The build fails unless `node` gets
+# a hit.
+ARG CLI_CACHE=/app/packages/eve-agent-cli/dist/.compile-cache
+RUN install -d -o node -g node "$CLI_CACHE"
+USER node
+RUN timeout 60 node /app/packages/eve-agent-cli/bin/eve-agent-cli.js --help > /dev/null
+USER root
+RUN chown -R root:root "$CLI_CACHE" && chmod -R a+rX,go-w "$CLI_CACHE"
+USER node
+RUN NODE_DEBUG_NATIVE=COMPILE_CACHE timeout 60 node /app/packages/eve-agent-cli/bin/eve-agent-cli.js --help 2>&1 >/dev/null | grep -q 'index.bundle.js was accepted'
+USER root
 RUN ln -sf /app/packages/cli/bin/eve.js /usr/local/bin/eve
 # Execute-only copy of node for the runtime itself. The kernel marks a process
 # non-dumpable when it executes a binary its user cannot read, so harnesses

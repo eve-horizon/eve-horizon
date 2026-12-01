@@ -79,7 +79,7 @@ describe('worker entrypoint', () => {
   // loader settings (library path, audit, preload, Node options and module
   // path) whatever a toolchain env.sh sets. It skips itself on bash < 4.4.
   it('passes its shell test: nothing installed at start, the runner keeps its loader settings', () => {
-    expect(entrypoint).toContain('RUNNER_LOADER_VARS=(LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT NODE_OPTIONS NODE_PATH)');
+    expect(entrypoint).toContain('RUNNER_LOADER_VARS=(LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE)');
     const out = execFileSync('bash', [join(ROOT, 'docker', 'worker', 'entrypoint.test.sh')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     // CI is Linux with a current bash: there the test must run, not skip.
     if (process.platform === 'linux') expect(out).toMatch(/PASS: .*runner loader settings kept/);

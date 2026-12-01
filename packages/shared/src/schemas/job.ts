@@ -52,6 +52,7 @@ const RESERVED_ENV_KEYS = new Set([
   'USER',
   'TMPDIR',
   'NODE_OPTIONS',
+  'NODE_COMPILE_CACHE',
   'CLAUDE_CONFIG_DIR',
   'CODEX_HOME',
   'PI_HOME',
@@ -125,7 +126,7 @@ export function isModelRoutingEnvKey(key: string): boolean {
  */
 export function isUserSecretWithheldKey(key: string): boolean {
   const name = key.toUpperCase();
-  return isModelRoutingEnvKey(name) || name === 'NODE_OPTIONS' || isProfileCodeLoadingEnvKey(name);
+  return isModelRoutingEnvKey(name) || name === 'NODE_OPTIONS' || name === 'NODE_COMPILE_CACHE' || isProfileCodeLoadingEnvKey(name);
 }
 
 function isEveOwnedEnvKey(name: string): boolean {
