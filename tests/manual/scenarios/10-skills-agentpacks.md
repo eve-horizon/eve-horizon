@@ -89,8 +89,8 @@ eve project ensure \
   --json
 export PROJECT_ID=<id_from_output>
 
-# Run agents sync with local resolution
-node packages/cli/bin/eve.js agents sync \
+# Run project sync with local resolution
+node packages/cli/bin/eve.js project sync \
   --project $PROJECT_ID \
   --local \
   --repo-dir $FULLSTACK_DIR \
@@ -166,7 +166,7 @@ node packages/cli/bin/eve.js migrate skills-to-packs
 - YAML fragment with `x-eve.packs` array
 - Each entry has a `source` field matching lines from `skills.txt`
 - Glob patterns skipped with `[skip]` message
-- Footer suggests: `Run: eve agents sync` and `Delete skills.txt`
+- Footer says to keep only real packs (skills under `skills/<name>/`, a ref for remote ones), run `eve project sync`, vendor remote packs, and keep `skills.txt` for developers
 
 ### 5. Job Execution with Pack Skills (requires LLM)
 
@@ -231,7 +231,7 @@ If sync fails with "collision" error, check that no agent ID in the pack matches
 ls -la $FULLSTACK_DIR/.eve/
 
 # Run with verbose output
-node packages/cli/bin/eve.js agents sync \
+node packages/cli/bin/eve.js project sync \
   --project $PROJECT_ID \
   --local \
   --repo-dir $FULLSTACK_DIR \

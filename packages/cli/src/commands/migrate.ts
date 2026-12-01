@@ -110,9 +110,13 @@ async function migrateSkillsToPacks(): Promise<void> {
   console.log('');
   console.log(stringifyYaml(fragment, { indent: 2 }).trimEnd());
   console.log('');
+  console.log('# Keep only sources that hold skills at skills/<name>/SKILL.md; a remote');
+  console.log('# one also needs a 40-character ref. Others (such as eve-horizon/eve-skillpacks)');
+  console.log('# cannot be packs: leave them in skills.txt for developers.');
   console.log('# After adding packs to your manifest:');
   console.log('#   1. Run: eve project sync');
-  console.log('#   2. Delete skills.txt from your repo');
+  console.log('#   2. Vendor remote packs: eve skills materialize manifest (commit .eve/materialized-skills)');
+  console.log('#   3. Keep skills.txt for developer skills');
 }
 
 // ============================================================================

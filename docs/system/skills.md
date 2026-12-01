@@ -91,8 +91,8 @@ the checkout. To keep it that way:
 
 1. **Declare what jobs need as AgentPacks** in `.eve/manifest.yaml`
    (`x-eve.packs`) and commit `.eve/packs.lock.yaml` (`eve project sync`
-   writes it). In the default `skill_mode: runtime`, jobs get exactly these
-   packs. A pack keeps each skill at `skills/<name>/SKILL.md`; the simplest is
+   writes it). In the default `skill_mode: runtime`, a fresh workspace gets
+   exactly these packs (a reused one also keeps skills from earlier runs). A pack keeps each skill at `skills/<name>/SKILL.md`; the simplest is
    a local pack in the repo (`- source: ./packs/my-pack`).
 2. **Vendor remote packs.** Run `eve skills materialize manifest` and commit
    `.eve/materialized-skills/`. Jobs read that copy and never fetch; a remote
@@ -196,14 +196,19 @@ If you previously used `EVE_SKILL_PACK_ROOTS`:
 2. Add each source to `skills.txt`
 3. Run `eve skills install` to refresh developer installs
 
-To migrate to AgentPacks (manifest-based packs), use:
+To move skills jobs need into AgentPacks, `eve migrate skills-to-packs` prints
+a starting `x-eve.packs` fragment from `skills.txt`:
 
 ```bash
 eve migrate skills-to-packs
 ```
 
-Then move the generated fragment into `.eve/manifest.yaml` under `x-eve.packs`
-and remove `skills.txt` once verified.
+Keep only entries that are real packs: sources that keep each skill at
+`skills/<name>/SKILL.md`, with a 40-character `ref` for remote ones.
+Repositories that keep skills elsewhere, such as `eve-horizon/eve-skillpacks`,
+cannot be packs; leave them in `skills.txt` for developers and copy any skill
+jobs need into a local pack. Then run `eve project sync`, vendor remote packs,
+and keep `skills.txt` for developer skills.
 
 ## Examples
 
