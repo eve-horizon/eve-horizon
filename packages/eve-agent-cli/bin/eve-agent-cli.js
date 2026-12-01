@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // The bundled CLI (dist/index.bundle.js, scripts/bundle.mjs) when the build
-// made one, loaded with V8's compile cache in dist/.compile-cache (filled by
-// the image build, read-only at run time, so a start skips compiling the
-// bundle); dist/index.js otherwise, or with EVE_AGENT_CLI_UNBUNDLED=1.
+// made one, loaded with V8's compile cache in dist/.compile-cache (the image
+// build fills it as `node` and leaves it root-owned and read-only, so a start
+// can skip compiling the bundle); dist/index.js otherwise, or with
+// EVE_AGENT_CLI_UNBUNDLED=1.
 const { existsSync } = require('node:fs');
 const { join } = require('node:path');
 

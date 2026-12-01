@@ -6,10 +6,11 @@
  * (readable stack traces when debugging), starts dist/runner/main.js.
  *
  * The bundle loads with V8's compile cache in dist/runner/.compile-cache,
- * which the image build fills (apps/worker/Dockerfile) and which is
- * read-only at run time: a boot skips compiling the bundle (under gVisor,
- * one runner starts about 30% faster and four at once about 55%). Without
- * the directory, or where it cannot be created, this does nothing.
+ * which the image build fills as `node` and leaves root-owned and read-only
+ * (apps/worker/Dockerfile), so a boot can skip compiling the bundle. Node
+ * keys the cache by user, Node version, V8 flags and CPU features: a run
+ * that matches none of it compiles as before (main.ts logs whether the
+ * cache is on). Without the directory, this does nothing.
  */
 /* eslint-disable @typescript-eslint/no-require-imports */
 import { existsSync } from 'node:fs';
