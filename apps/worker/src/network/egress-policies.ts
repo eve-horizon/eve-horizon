@@ -337,35 +337,38 @@ export class EgressPolicies {
    * a failure is thrown for the caller to log, and the job goes on.
    */
   async ensureRunnersForDispatch(projectId: string): Promise<'current' | 'written'> {
-    const profile = await this.profile(projectId);
-    const allowHosts = await this.allowHostsProfile(projectId);
+    // On every runner job's start path: reads that do not depend on each
+    // other run together, and a write happens only when a set is not current.
+    const [profile, allowHosts] = await Promise.all([this.profile(projectId), this.allowHostsProfile(projectId)]);
     const provider = egressFqdnProvider();
     if (allowHosts === 'strict' && provider === 'none') {
       await this.recordAllowHosts(projectId, provider, 0, { scope: 'dispatch' });
       throw new EgressProviderMissingError();
     }
     try {
-      const settings = await this.settings();
-      const extras = await this.runnerExtrasUnder(projectId, profile, allowHosts);
-      const hosts = provider === 'gke' && allowHosts !== 'legacy' ? (await this.runnerHosts(projectId)).hosts : [];
-      for (const namespace of await this.runnerNamespaces()) {
+      const fqdn = provider === 'gke';
+      const [settings, extras, hosts, namespaces] = await Promise.all([
+        this.settings(),
+        this.runnerExtrasUnder(projectId, profile, allowHosts),
+        fqdn && allowHosts !== 'legacy' ? this.runnerHosts(projectId).then((r) => r.hosts) : Promise.resolve([]),
+        this.runnerNamespaces(),
+      ]);
+      const current = await Promise.all(namespaces.map(async (namespace) => {
         const wanted = runnerEgressPolicies(namespace, projectId, profile, extras, settings, allowHosts)
           .map(withSpecHash)
           .map((p) => `${p.metadata.name}@${p.metadata.labels[SPEC_HASH_LABEL]}`);
-        const held = (await this.k8s.listNetworkPolicies(namespace, runnerSelector(projectId)))
-          .map((p) => `${p.name}@${p.labels[SPEC_HASH_LABEL] ?? ''}`);
-        let current = sameSet(wanted, held);
-        if (current && provider === 'gke') {
-          const wantedFqdn = runnerFqdnPolicies(namespace, projectId, hosts).map((p) => p.metadata.name);
-          const heldFqdn = (await this.k8s.listFqdnNetworkPolicies(namespace, runnerFqdnSelector(projectId))).map((p) => p.name);
-          current = sameSet(wantedFqdn, heldFqdn);
-        }
-        if (!current) {
-          await this.applyRunners(projectId, profile, allowHosts);
-          return 'written';
-        }
-      }
-      return 'current';
+        const [held, heldFqdn] = await Promise.all([
+          this.k8s.listNetworkPolicies(namespace, runnerSelector(projectId)),
+          fqdn ? this.k8s.listFqdnNetworkPolicies(namespace, runnerFqdnSelector(projectId)) : Promise.resolve([]),
+        ]);
+        if (!sameSet(wanted, held.map((p) => `${p.name}@${p.labels[SPEC_HASH_LABEL] ?? ''}`))) return false;
+        if (!fqdn) return true;
+        const wantedFqdn = runnerFqdnPolicies(namespace, projectId, hosts).map((p) => p.metadata.name);
+        return sameSet(wantedFqdn, heldFqdn.map((p) => p.name));
+      }));
+      if (current.every(Boolean)) return 'current';
+      await this.applyRunners(projectId, profile, allowHosts);
+      return 'written';
     } catch (error) {
       if (profile === 'strict' || allowHosts === 'strict') throw new RunnerEgressSyncError(projectId, error);
       throw error;
@@ -561,8 +564,7 @@ export class EgressPolicies {
    * the latest row nor a deployed one may widen the list.
    */
   private async runnerHosts(projectId: string): Promise<{ hosts: EgressHost[]; declared: number }> {
-    const project = await this.projects.findById(projectId);
-    const record = await this.manifests.findLatestSyncedByProject(projectId);
+    const [project, record] = await Promise.all([this.projects.findById(projectId), this.manifests.findLatestSyncedByProject(projectId)]);
     const declared = manifestEgressHosts(parseManifest(record?.manifest_yaml)).project;
     const harnesses = project ? await this.runnerHarnesses(project, record?.manifest_yaml) : [];
     return { hosts: runnerAllowHosts({ projectHosts: declared, harnesses, repoUrl: project?.repo_url }), declared: declared.length };
@@ -582,12 +584,12 @@ export class EgressPolicies {
     const config = await this.agentConfigs.findLatestByProject(project.id);
     const named = profileHarnesses(readDeclaredProfiles({ xEveYaml: config?.x_eve_yaml, manifestYaml }).profiles);
     if (named.length > 0) return named;
-    const keys = [
-      ...await this.secrets.listKeysByScope('project', project.id),
-      ...await this.secrets.listKeysByScope('org', project.org_id),
-      ...await this.secrets.listKeysByScope('system', 'system'),
-    ];
-    return credentialHarnesses(keys);
+    const scopes = await Promise.all([
+      this.secrets.listKeysByScope('project', project.id),
+      this.secrets.listKeysByScope('org', project.org_id),
+      this.secrets.listKeysByScope('system', 'system'),
+    ]);
+    return credentialHarnesses(scopes.flat());
   }
 
   /** The manifest an env runs: its applied (else current) release's, else the project's last synced one. */
@@ -607,11 +609,8 @@ export class EgressPolicies {
   /** The runner namespace and, for plain-pod runners, the platform namespace: those that exist. */
   private async runnerNamespaces(): Promise<string[]> {
     const candidates = [...new Set([process.env.EVE_RUNNER_NAMESPACE || DEFAULT_RUNNER_NAMESPACE, this.platformNamespace])];
-    const present: string[] = [];
-    for (const namespace of candidates) {
-      if ((await this.k8s.getNamespaceLabels(namespace)) !== null) present.push(namespace);
-    }
-    return present;
+    const labels = await Promise.all(candidates.map((namespace) => this.k8s.getNamespaceLabels(namespace)));
+    return candidates.filter((_, i) => labels[i] !== null);
   }
 
   private async settings(): Promise<EgressSettings> {
@@ -713,10 +712,9 @@ export class EgressPolicies {
 
   /** A project's runner pods call its own envs (app APIs, any port) and its app-link producers. */
   private async runnerExtras(projectId: string): Promise<EgressExtras> {
-    const project = await this.projects.findById(projectId);
+    const [project, envs] = await Promise.all([this.projects.findById(projectId), this.activeEnvs(projectId)]);
     const org = project ? await this.orgs.findById(project.org_id) : null;
     if (!project || !org) return {};
-    const envs = await this.activeEnvs(projectId);
     return {
       namespaces: [
         ...envs.map((env) => ({ namespace: deriveNamespace(org.slug, project.slug, env.name, env.namespace) })),

@@ -1340,6 +1340,7 @@ export class InvokeService implements OnModuleInit {
         await this.logLifecycleEvent(attemptId, 'runner', 'log', { kind: 'runner_pod_created', ...runtimeMeta });
       },
       onSubmitted: () => this.jobs.markExecutionStarted(attemptId),
+      receivedAt: this.receivedAt.get(attemptId),
       onWaiting: async (wait) => {
         await this.jobs.updateRuntimeMeta(attemptId, { pod_wait: { stage: wait.stage, reason: wait.reason, at: new Date().toISOString() } })
           .catch(() => undefined);
@@ -1380,50 +1381,65 @@ export class InvokeService implements OnModuleInit {
    * and the lookups its message relay makes.
    */
   async prepareAgentJob(effectiveInvocation: HarnessInvocation): Promise<PreparedAgentJob> {
-    const invocation = await this.getInvocationWithAppClis(await this.getInvocationWithJobToken(effectiveInvocation));
-    const resolution = await resolveProjectSecrets(invocation.projectId, {
-      jobId: invocation.jobId,
-      harness: invocation.harness,
-      bound: true,
-    });
+    // On every runner job's start path: lookups that do not depend on each other run together.
+    const [invocation, resolution] = await Promise.all([
+      this.getInvocationWithJobToken(effectiveInvocation).then((withToken) => this.getInvocationWithAppClis(withToken)),
+      resolveProjectSecrets(effectiveInvocation.projectId, {
+        jobId: effectiveInvocation.jobId,
+        harness: effectiveInvocation.harness,
+        bound: true,
+      }),
+    ]);
     if (!resolution.resolved) throw new Error(`Secret resolution failed: ${resolution.error}`);
-    await this.logLifecycleEvent(invocation.attemptId, 'secrets', 'log', {
-      kind: 'runner_secrets_bound',
-      keys: resolution.secrets.filter((secret) => !secret.clone_only).map((secret) => secret.key).sort(),
-      clone_only: resolution.secrets.filter((secret) => secret.clone_only).map((secret) => secret.key),
-    });
 
     const gitConfig = invocation.git as JobGit | undefined;
-    const job = await this.jobs.findById(invocation.jobId);
-    const project = await this.projects.findById(invocation.projectId);
+    const [, job, project] = await Promise.all([
+      this.logLifecycleEvent(invocation.attemptId, 'secrets', 'log', {
+        kind: 'runner_secrets_bound',
+        keys: resolution.secrets.filter((secret) => !secret.clone_only).map((secret) => secret.key).sort(),
+        clone_only: resolution.secrets.filter((secret) => secret.clone_only).map((secret) => secret.key),
+      }),
+      this.jobs.findById(invocation.jobId),
+      this.projects.findById(invocation.projectId),
+    ]);
     if (!project) throw new Error(`Project ${invocation.projectId} not found`);
     // A chat job's eve-message progress goes to its chat thread (the API checks it is the job's own).
     const chatThread = chatThreadIdOf(job as { labels?: string[] | null; hints?: Record<string, unknown> | null } | null);
 
+    const [gitRef, skipWorkspaceSkills, resources, chatAttachments, contextFiles, appApis, budget, relay, ruleProfiles] = await Promise.all([
+      gitConfig ? this.resolveGitRef(invocation, gitConfig) : Promise.resolve(null),
+      this.shouldSkipWorkspaceSkills(invocation),
+      invocation.resource_refs?.length ? this.planResources(invocation, project.org_id) : Promise.resolve([]),
+      this.presignChatAttachments(invocation),
+      this.renderContextFiles(invocation),
+      this.resolveAppApis(invocation),
+      this.resolveBudgetEnforcementConfig(invocation).catch(() => null),
+      this.relayLookups(invocation),
+      this.ruleProfilesFor(invocation.projectId),
+    ]);
+
     return {
       invocation,
       secrets: resolution.secrets,
-      git_ref: gitConfig ? await this.resolveGitRef(invocation, gitConfig) : null,
-      skip_workspace_skills: await this.shouldSkipWorkspaceSkills(invocation),
-      resources: invocation.resource_refs?.length ? await this.planResources(invocation, project.org_id) : [],
-      chat_attachments: await this.presignChatAttachments(invocation),
-      context_files: await this.renderContextFiles(invocation),
-      app_apis: await this.resolveAppApis(invocation),
-      budget: await this.resolveBudgetEnforcementConfig(invocation).catch(() => null) as PreparedAgentJob['budget'],
-      relay: await this.relayLookups(invocation),
+      git_ref: gitRef,
+      skip_workspace_skills: skipWorkspaceSkills,
+      resources,
+      chat_attachments: chatAttachments,
+      context_files: contextFiles,
+      app_apis: appApis,
+      budget: budget as PreparedAgentJob['budget'],
+      relay,
       actor_user_id: (job as { actor_user_id?: string | null } | null)?.actor_user_id ?? null,
-      rule_profiles: await this.ruleProfilesFor(invocation.projectId),
+      rule_profiles: ruleProfiles,
       chat: chatThread ? { thread_id: chatThread } : null,
     };
   }
 
   /** The project's profile for each rule a runner applies itself (stamps honoured). */
   private async ruleProfilesFor(projectId: string): Promise<Record<string, SecurityProfile>> {
-    const profiles: Record<string, SecurityProfile> = {};
-    for (const rule of RUNNER_DECIDED_RULES) {
-      profiles[rule] = await governingSecurityProfile(this.db, { projectId, governing: 'project', rule });
-    }
-    return profiles;
+    const rules = [...RUNNER_DECIDED_RULES];
+    const decided = await Promise.all(rules.map((rule) => governingSecurityProfile(this.db, { projectId, governing: 'project', rule })));
+    return Object.fromEntries(rules.map((rule, i) => [rule, decided[i]]));
   }
 
   /**
@@ -1613,6 +1629,7 @@ export class InvokeService implements OnModuleInit {
   }
 
   async execute(invocation: HarnessInvocation): Promise<HarnessResult> {
+    this.receivedAt.set(invocation.attemptId, Date.now());
     const cancellation = await watchJobCancellation(async () => (await this.jobs.findById(invocation.jobId))?.phase);
     try {
       if (cancellation.signal.aborted) return { attemptId: invocation.attemptId, success: false, exitCode: 130, error: JOB_CANCELLED };
@@ -1623,10 +1640,14 @@ export class InvokeService implements OnModuleInit {
         : result;
     } finally {
       cancellation.stop();
+      this.receivedAt.delete(invocation.attemptId);
       // Whatever the outcome, no secret written for this attempt outlives it.
       await cleanupJobSecretArtifacts(invocation);
     }
   }
+
+  /** When the worker received each attempt it is running (start-up timing). */
+  private readonly receivedAt = new Map<string, number>();
 
   private async executeCancellable(invocation: HarnessInvocation, cancellation: JobCancellationMonitor): Promise<HarnessResult> {
     let inlineExecution = false;

@@ -3211,6 +3211,7 @@ function formatReceiptText(receipt: ExecutionReceiptV2Like): void {
     console.log(`Runner start-up (${startup.runner_class ?? 'job'}, ${how}${startup.node ? ` on ${startup.node}` : ''}):`);
     const startupKeys: Array<[string, string]> = [
       ['prepare_ms', 'Prepare'],
+      ['handoff_ms', '  Handoff'],
       ['egress_ms', 'Egress'],
       ['create_ms', 'Create'],
       ['ready_ms', 'Pod ready'],

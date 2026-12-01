@@ -448,12 +448,14 @@ export function receiptStartup(
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
   };
   const dispatch = typeof timing.at?.dispatch === 'string' ? Date.parse(timing.at.dispatch) : NaN;
+  const received = typeof timing.at?.received === 'string' ? Date.parse(timing.at.received) : NaN;
   return {
     backend: timing.backend,
     runner_class: typeof timing.runner_class === 'string' ? timing.runner_class : 'job',
     warm: typeof timing.warm === 'boolean' ? timing.warm : null,
     node: typeof timing.node === 'string' ? timing.node : null,
     prepare_ms: Number.isFinite(dispatch) ? Math.max(0, dispatch - claimedAt.getTime()) : null,
+    handoff_ms: Number.isFinite(received) ? Math.max(0, received - claimedAt.getTime()) : null,
     egress_ms: ms('egress'),
     create_ms: ms('create'),
     ready_ms: ms('ready'),

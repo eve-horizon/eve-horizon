@@ -41,6 +41,8 @@ export type ExecutionReceiptStartup = {
   node: string | null;
   /** Claimed to the worker beginning dispatch: orchestrator and worker preparation. */
   prepare_ms: number | null;
+  /** Claimed to the worker receiving the job: the orchestrator's part of prepare_ms. */
+  handoff_ms: number | null;
   egress_ms: number | null;
   create_ms: number | null;
   /** Create sent to the pod (or claim) seen Ready: the whole wait for a pod. */

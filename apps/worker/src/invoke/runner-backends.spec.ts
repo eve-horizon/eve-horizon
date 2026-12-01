@@ -124,6 +124,25 @@ describe('runner pod backends', () => {
     expect(timings[0]).toMatchObject({ backend: 'pod', warm: false, fallback: expect.stringContaining('was not Ready') });
   });
 
+  it('gives up a claimed pod that does not answer (its node going away) and creates a fresh pod', async () => {
+    vi.stubEnv('EVE_SANDBOX_CLAIM_HEALTH_TIMEOUT_MS', '40');
+    const answered = vi.fn(async (url: string) => {
+      if (url.startsWith('http://10.1.0.7')) throw new TypeError('fetch failed');
+      if (url.endsWith('/health')) return new Response('{}', { status: 200 });
+      submittedTo.push(url);
+      kube.phase = 'Succeeded';
+      return new Response('{"accepted":true}', { status: 202 });
+    });
+    vi.stubGlobal('fetch', answered);
+    const timings: RunnerStartupTiming[] = [];
+    const outcome = await run({}, { timings });
+    expect(outcome.success).toBe(true);
+    expect(kube.deleted('sandboxclaims').length).toBeGreaterThanOrEqual(1);
+    expect(podsCreated()).toHaveLength(1);
+    expect(submittedTo).toEqual(['http://10.2.0.9:4749/runner/submit']);
+    expect(timings[0]).toMatchObject({ backend: 'pod', fallback: expect.stringContaining('did not answer /health') });
+  });
+
   it('deletes a failed claim at once and falls back', async () => {
     kube.claim = 'failed';
     const outcome = await run();

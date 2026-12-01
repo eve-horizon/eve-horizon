@@ -86,6 +86,8 @@ export interface RunnerDispatchOptions {
   onStartup?: (marks: RunnerStartupMarks, startup: RunnerPodStartup | undefined) => Promise<void>;
   /** When dispatch began (epoch ms); default when runInRunnerPod is called. */
   dispatchAt?: number;
+  /** When the worker received the job, before preparing it (epoch ms). */
+  receivedAt?: number;
 }
 
 export type RunnerOutcome = HarnessResult & { gitMeta?: RunnerResultReport['git']; resultReport?: RunnerResultReport };
@@ -119,7 +121,7 @@ export async function runInRunnerPod(submit: RunnerSubmit, deps: RunnerDispatchD
   const timeoutMs = opts.timeoutMs ?? 30 * 60 * 1000;
   const graceMs = opts.resultGraceMs ?? 30_000;
   try {
-    const marks: RunnerStartupMarks = { dispatch: opts.dispatchAt ?? Date.now() };
+    const marks: RunnerStartupMarks = { dispatch: opts.dispatchAt ?? Date.now(), ...(opts.receivedAt ? { received: opts.receivedAt } : {}) };
     const pod = await deps.backend.start(signal);
     marks.createRequested = pod.startup?.createRequested;
     marks.created = pod.startup?.created;
@@ -159,6 +161,22 @@ export async function runInRunnerPod(submit: RunnerSubmit, deps: RunnerDispatchD
     return failure(submit.attempt_id, err instanceof Error ? err.message : String(err));
   } finally {
     await deps.backend.stop(Boolean(signal?.aborted));
+  }
+}
+
+/** Whether the runner at `ip` answers /health within `budgetMs` (tries 250 ms apart, each with a 1 s deadline). */
+export async function runnerAnswers(ip: string, budgetMs: number, signal?: AbortSignal): Promise<boolean> {
+  const until = Date.now() + budgetMs;
+  for (;;) {
+    signal?.throwIfAborted();
+    try {
+      const deadline = AbortSignal.timeout(Math.max(1, Math.min(1000, until - Date.now())));
+      if ((await fetch(`http://${ip}:${RUNNER_PORT}/health`, { method: 'GET', signal: signal ? AbortSignal.any([signal, deadline]) : deadline })).ok) return true;
+    } catch {
+      signal?.throwIfAborted();
+    }
+    if (Date.now() + 250 >= until) return false;
+    await delay(250, undefined, { signal });
   }
 }
 
@@ -213,6 +231,8 @@ export interface DispatchToRunnerPodOptions {
   onWaiting?: (wait: PodWait) => Promise<void>;
   /** Where the start-up time went, recorded after the runner accepted the job. */
   onStartupTiming?: (timing: RunnerStartupTiming) => Promise<void>;
+  /** When the worker received the job (epoch ms), before preparing it. */
+  receivedAt?: number;
   signal?: AbortSignal;
 }
 
@@ -276,7 +296,15 @@ async function runnerBackendFor(
   return {
     async start(signal) {
       try {
-        return { ...(await claim.start(signal)), submitKey: poolKey.key };
+        const pod = await claim.start(signal);
+        // A warm pod whose node is going away (a spot VM reclaimed, say) is
+        // Ready to the API but drops traffic: one that does not answer soon
+        // is given up for a fresh pod, as for any other unusable claim.
+        const budgetMs = parseInt(process.env.EVE_SANDBOX_CLAIM_HEALTH_TIMEOUT_MS ?? '5000', 10);
+        if (!(await runnerAnswers(pod.ip, budgetMs, signal))) {
+          throw new SandboxClaimUnavailable(`claimed pod ${pod.podName} at ${pod.ip} did not answer /health within ${budgetMs}ms`);
+        }
+        return { ...pod, submitKey: poolKey.key };
       } catch (err) {
         if (signal?.aborted || !(err instanceof SandboxClaimUnavailable)) throw err;
         // A controller outage costs latency, never the job: drop the claim, create the pod directly.
@@ -329,6 +357,7 @@ export async function dispatchToRunnerPod(submit: RunnerSubmit, opts: DispatchTo
     resultGraceMs: parseInt(process.env.EVE_K8S_RUNNER_RESULT_GRACE_MS ?? '30000', 10),
     signal: opts.signal,
     dispatchAt,
+    receivedAt: opts.receivedAt,
     onSubmitted: opts.onSubmitted,
     onStartup: opts.onStartupTiming && (async (marks, startup) => {
       // A warm pod's own start-up (before the claim) is not this job's; a pod started for it has events worth reading.

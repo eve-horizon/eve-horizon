@@ -49,6 +49,8 @@ export interface PodEventLike {
 
 /** The worker's own marks, in epoch milliseconds. */
 export interface RunnerStartupMarks {
+  /** The worker received the job, before preparing it (secrets, token, context). */
+  received?: number;
   /** The worker began dispatching (before the egress policies). */
   dispatch: number;
   /** The create request (pod or claim) was sent. */
@@ -80,6 +82,8 @@ export interface RunnerStartupTiming {
    * whole-second times, so each is accurate to about a second.
    */
   ms: {
+    /** Received to dispatch begun: the worker's preparation (secrets, token, context). */
+    prepare: number | null;
     /** Dispatch begun to create sent: egress policies and backend choice. */
     egress: number | null;
     /** Create sent to accepted. */
@@ -188,6 +192,7 @@ export function runnerStartupTiming(input: {
 
   const at: Record<string, string> = {};
   const put = (key: string, ms: number | null | undefined) => { if (ms != null) at[key] = new Date(ms).toISOString(); };
+  put('received', marks.received);
   put('dispatch', marks.dispatch);
   put('create_requested', marks.createRequested);
   put('created', marks.created);
@@ -211,6 +216,7 @@ export function runnerStartupTiming(input: {
     ...(input.fallback ? { fallback: input.fallback } : {}),
     at,
     ms: {
+      prepare: span(marks.received, marks.dispatch),
       egress: span(marks.dispatch, marks.createRequested),
       create: span(marks.createRequested, marks.created),
       ready: span(marks.createRequested, marks.readySeen),
