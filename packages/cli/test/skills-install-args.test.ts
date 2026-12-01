@@ -49,7 +49,7 @@ describe('eve skills install', () => {
         expect(args).toEqual([
           'add', source,
           '-a', 'claude-code', '-a', 'codex', '-a', 'gemini-cli', '-a', 'pi',
-          '-s', '*', '-y', '--full-depth',
+          '-s', '*', '-y', '--full-depth', '--copy',
         ]);
         expect((options as Record<string, unknown> | undefined)?.shell).toBeUndefined();
       }

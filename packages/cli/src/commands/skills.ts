@@ -131,18 +131,22 @@ async function handleMaterialize(positionals: string[], flags: Record<string, Fl
 // ============================================================================
 
 /**
- * Install a single skill source for all supported agents.
- */
-/**
  * `skills add` for one source and every agent at once: one process (and, for
  * a remote source, one fetch) instead of one per agent. In a runner pod each
  * `skills` start costs about a second or more, and a project with six
- * sources and four agents paid for 24 of them on every job.
+ * sources and four agents paid for 24 of them on every job. `--copy` keeps
+ * the layout one call per agent made (each agent's directory gets its own
+ * copy, and nothing lands in an agent directory it was not asked for).
+ * Without agents, `skills` would pick them itself, so that is refused.
  */
 export function skillsAddArgs(source: string, agents: readonly string[]): string[] {
-  return ['add', source, ...agents.flatMap((agent) => ['-a', agent]), '-s', '*', '-y', '--full-depth'];
+  if (agents.length === 0) throw new Error(`No agents to install ${source} for`);
+  return ['add', source, ...agents.flatMap((agent) => ['-a', agent]), '-s', '*', '-y', '--full-depth', '--copy'];
 }
 
+/**
+ * Install a single skill source for all supported agents.
+ */
 function installSkill(skillsBin: string, skill: SkillSource, projectRoot: string): void {
   console.log(`  Installing: ${skill.source} (${skill.type})`);
 
@@ -249,6 +253,11 @@ async function installPackSkills(skillsBin: string, projectRoot: string): Promis
 
   for (const pack of packs) {
     const agents = pack.install_agents ?? installAgents;
+    if (agents.length === 0) {
+      // As before: an empty install_agents installs the pack for no agent.
+      console.log(`  Pack: ${pack.source}: install_agents is empty, nothing to install`);
+      continue;
+    }
     console.log(`  Pack: ${pack.source}`);
 
     const projectSlug = typeof manifest.project === 'string'
@@ -274,7 +283,8 @@ async function installPackSkills(skillsBin: string, projectRoot: string): Promis
       if (result.status !== 0) {
         throw new Error(
           `Failed to install ${skillPath} from ${pack.source} for ${agents.join(', ')} ` +
-          `(skills exited with status ${result.status})`,
+          `(skills exited with status ${result.status}; its output above names the cause, ` +
+          `such as an install_agents name it does not know)`,
         );
       }
     }
