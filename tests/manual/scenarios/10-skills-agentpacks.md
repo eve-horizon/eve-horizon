@@ -2,7 +2,7 @@
 
 **Time:** ~3-4 minutes
 **Parallel Safe:** Yes
-**LLM Required:** Yes (Step 5 — job with on-clone hook)
+**LLM Required:** Yes (Step 5 — job with runtime-materialized pack skills)
 
 Verifies the skills.sh migration (Phase 1) and AgentPacks pipeline (Phase 2) end-to-end.
 
@@ -16,7 +16,7 @@ Verifies the skills.sh migration (Phase 1) and AgentPacks pipeline (Phase 2) end
 | Overlay merge | Project overlay overrides pack defaults | Effective config (Step 2) |
 | Packs status | Reads lockfile, detects drift | CLI (Step 3) |
 | Migrate CLI | Generates pack config from skills.txt | CLI (Step 4) |
-| On-clone hook | Pack skills installed in agent workspace | Job execution (Step 5) |
+| Runtime skills | Pack skills materialized before the on-clone hook | Job execution (Step 5) |
 
 ## Prerequisites
 
@@ -170,7 +170,8 @@ node packages/cli/bin/eve.js migrate skills-to-packs
 
 ### 5. Job Execution with Pack Skills (requires LLM)
 
-This verifies the on-clone hook installs skills from the pack (not skills.txt).
+This verifies Eve materializes the pack skills before the on-clone hook runs,
+and that the hook installs nothing.
 
 ```bash
 eve job create \
@@ -186,8 +187,12 @@ eve job logs $JOB_ID
 
 **Expected:**
 - Job completes successfully
-- On-clone hook runs (`[on-clone] Installing skills from AgentPacks...`)
-- The `notes-api-reference` skill should be installed (from the pack's `skills/` directory)
+- A `skills_materialized` lifecycle event shows the pack skills and a duration
+  of well under a second
+- On-clone hook runs (`[on-clone] Skills already materialized by runtime`) and
+  installs nothing
+- The `notes-api-reference` skill and the four `factory-*` skills are in
+  `.agents/skills/`; no eve-skillpacks (`skills.txt`) skills
 - No errors about missing `skills.txt`
 
 ## Success Criteria
@@ -201,7 +206,7 @@ eve job logs $JOB_ID
 - [ ] Project overlay merges on top of pack defaults (harness_profile override)
 - [ ] `eve packs status` shows resolved pack and no drift
 - [ ] `eve migrate skills-to-packs` generates valid YAML from eve-horizon's skills.txt
-- [ ] Job execution with on-clone hook installs pack skills (no skills.txt needed)
+- [ ] Job execution has the pack skills before the on-clone hook, which installs none
 
 ## Debugging
 
