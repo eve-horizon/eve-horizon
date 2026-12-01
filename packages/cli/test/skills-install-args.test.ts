@@ -43,11 +43,14 @@ describe('eve skills install', () => {
       const adds = execFileSyncMock.mock.calls.filter(
         ([, args]) => Array.isArray(args) && args[0] === 'add',
       );
-      expect(adds.map(([, args]) => (args as string[])[3]).sort()).toEqual(
-        ['claude-code', 'codex', 'gemini-cli', 'pi'].sort(),
-      );
+      // One skills process (and one fetch) for every agent, not one per agent.
+      expect(adds).toHaveLength(1);
       for (const [, args, options] of adds) {
-        expect(args).toEqual(['add', source, '-a', (args as string[])[3], '-s', '*', '-y', '--full-depth']);
+        expect(args).toEqual([
+          'add', source,
+          '-a', 'claude-code', '-a', 'codex', '-a', 'gemini-cli', '-a', 'pi',
+          '-s', '*', '-y', '--full-depth', '--copy',
+        ]);
         expect((options as Record<string, unknown> | undefined)?.shell).toBeUndefined();
       }
       expect(
