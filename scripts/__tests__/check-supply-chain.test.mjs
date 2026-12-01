@@ -309,7 +309,7 @@ describe('the harness CLI lock', () => {
     }
     const dual = [...builds.values()].filter((group) => group.some((p) => p.endsWith('-musl')) && group.some((p) => !p.endsWith('-musl')));
     assert.ok(dual.length > 0, 'the lock has native packages in both builds');
-    for (const path of dual.flat()) assert.ok(packages[path].libc, `${path} has no libc in the lock: regenerate it with npm 11 or later`);
+    for (const path of dual.flat()) assert.ok(packages[path].libc, `${path} has no libc in the lock: npm 11 does not add it back to an existing lock; start from the last lock that had it and redo the change with npm 11 or later`);
   });
 });
 
