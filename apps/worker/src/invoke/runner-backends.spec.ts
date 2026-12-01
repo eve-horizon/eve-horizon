@@ -120,6 +120,7 @@ describe('runner pod backends', () => {
     expect(pod.spec.runtimeClassName).toBe('gvisor');
     expect(pod.spec.nodeSelector).toMatchObject({ 'sandbox.gke.io/runtime': 'gvisor' });
     expect(pod.spec.volumes).toContainEqual(expect.objectContaining({ name: 'workspace', emptyDir: expect.any(Object) }));
+    expect(pod.metadata.annotations['cluster-autoscaler.kubernetes.io/safe-to-evict']).toBe('false');
     expect(submittedTo).toEqual(['http://10.2.0.9:4749/runner/submit']);
     expect(timings[0]).toMatchObject({ backend: 'pod', warm: false, fallback: expect.stringContaining('was not Ready') });
   });
