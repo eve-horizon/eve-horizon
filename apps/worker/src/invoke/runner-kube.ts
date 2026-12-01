@@ -9,13 +9,27 @@
  * costs a few milliseconds. Each call has its own deadline
  * (`EVE_K8S_REQUEST_TIMEOUT`, default 10s), as `kubectl --request-timeout`
  * had. Not-found answers are returned as null (reads) or ignored (deletes).
+ *
+ * The client library is loaded only when a worker first needs it: runner
+ * pods import this module (through the invoke service) but never call it,
+ * and the library is some 700 files, each read slowly under gVisor at every
+ * runner's boot.
  */
 
-import * as k8s from '@kubernetes/client-node';
+import type * as k8s from '@kubernetes/client-node';
 import { SANDBOX_API_GROUP, SANDBOX_API_VERSION, type PodEventLike, type PodLike } from '@eve/shared';
 import { isK8sNotFound, wrapK8sError } from '../deployer/k8s-error.js';
 
 const SANDBOX_VERSION = SANDBOX_API_VERSION.split('/')[1];
+
+let clientLibrary: typeof k8s | null = null;
+
+/** The client library, loaded on first use (see above). */
+function client(): typeof k8s {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  clientLibrary ??= require('@kubernetes/client-node') as typeof k8s;
+  return clientLibrary;
+}
 
 /** A duration setting: `250ms`, `10s` or `5m`. */
 export function parseDurationMs(value: string, name: string): number {
@@ -83,9 +97,10 @@ class ClientRunnerKube implements RunnerKube {
   private readonly apis: k8s.ApisApi;
 
   constructor(kc: k8s.KubeConfig) {
-    this.core = kc.makeApiClient(k8s.CoreV1Api);
-    this.custom = kc.makeApiClient(k8s.CustomObjectsApi);
-    this.apis = kc.makeApiClient(k8s.ApisApi);
+    const lib = client();
+    this.core = kc.makeApiClient(lib.CoreV1Api);
+    this.custom = kc.makeApiClient(lib.CustomObjectsApi);
+    this.apis = kc.makeApiClient(lib.ApisApi);
   }
 
   async createPod(namespace: string, pod: Record<string, unknown>) {
@@ -229,7 +244,7 @@ export function serializationLoss(value: unknown, wire: unknown, path = ''): str
  * fields it does not know, and a lost field could be a security setting.
  */
 function sendable(value: Record<string, unknown>, type: string): Record<string, unknown> {
-  const wire = k8s.ObjectSerializer.serialize(value, type) as Record<string, unknown>;
+  const wire = client().ObjectSerializer.serialize(value, type) as Record<string, unknown>;
   const lost = serializationLoss(value, wire);
   if (lost.length > 0) {
     throw new Error(`Refusing to send a ${type} the Kubernetes client would change at ${lost.slice(0, 5).join(', ')}`);
@@ -253,7 +268,7 @@ let instance: RunnerKube | null = null;
  */
 export function runnerKube(): RunnerKube {
   if (!instance) {
-    const kc = new k8s.KubeConfig();
+    const kc = new (client().KubeConfig)();
     if (process.env.KUBERNETES_SERVICE_HOST && !process.env.KUBECONFIG) kc.loadFromCluster();
     else kc.loadFromDefault();
     instance = new ClientRunnerKube(kc);

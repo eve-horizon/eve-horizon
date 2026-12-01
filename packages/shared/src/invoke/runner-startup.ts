@@ -84,8 +84,10 @@ export interface RunnerStartupTiming {
   ms: {
     /** Received to dispatch begun: the worker's preparation (secrets, token, context). */
     worker: number | null;
-    /** Dispatch begun to create sent: egress policies and backend choice. */
+    /** Dispatch begun to create sent: egress policies and backend choice (less any claim given up). */
     egress: number | null;
+    /** A claim given up for a plain pod: its time, between egress and create. */
+    fallback: number | null;
     /** Create sent to accepted. */
     create: number | null;
     /** Create sent to Ready seen: the whole wait for the pod (or claim). */
@@ -173,6 +175,7 @@ export function runnerStartupTiming(input: {
   pod?: PodLike | null;
   events?: PodEventLike[] | null;
   fallback?: string;
+  fallbackMs?: number;
 }): RunnerStartupTiming {
   const { marks, pod } = input;
   const podCreated = epoch(pod?.metadata?.creationTimestamp);
@@ -217,7 +220,8 @@ export function runnerStartupTiming(input: {
     at,
     ms: {
       worker: span(marks.received, marks.dispatch),
-      egress: span(marks.dispatch, marks.createRequested),
+      egress: span(marks.dispatch, marks.createRequested == null ? null : marks.createRequested - (input.fallbackMs ?? 0)),
+      fallback: input.fallbackMs ?? null,
       create: span(marks.createRequested, marks.created),
       ready: span(marks.createRequested, marks.readySeen),
       schedule: span(own ? podCreated : null, scheduled),

@@ -220,6 +220,8 @@ export interface RunnerPodStartup {
   created?: number;
   readySeen: number;
   fallback?: string;
+  /** Time spent on a claim given up before this pod was created. */
+  fallbackMs?: number;
 }
 
 /** The orchestrator fails an attempt that has not started this long after its claim (EVE_ORCH_ATTEMPT_INIT_TIMEOUT_SECONDS). */

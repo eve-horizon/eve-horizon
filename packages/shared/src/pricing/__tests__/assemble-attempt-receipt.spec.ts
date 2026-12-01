@@ -141,7 +141,7 @@ describe('runner pod start-up in the receipt', () => {
     }, claimedAt);
     expect(startup).toEqual({
       backend: 'sandbox', runner_class: 'job', warm: true, node: 'node-a',
-      prepare_ms: 420, handoff_ms: 150, egress_ms: 30, create_ms: 12, ready_ms: 140,
+      prepare_ms: 420, handoff_ms: 150, egress_ms: 30, fallback_ms: null, create_ms: 12, ready_ms: 140,
       schedule_ms: null, volume_ms: null, init_ms: null, pull_ms: 0, start_ms: null, boot_ms: null,
       health_ms: 4, submit_ms: 9,
     });

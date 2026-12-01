@@ -308,6 +308,7 @@ async function runnerBackendFor(
   let active: RunnerPodBackend = claim;
   return {
     async start(signal) {
+      const claimStarted = Date.now();
       try {
         const pod = await claim.start(signal);
         // A warm pod whose node is going away (a spot VM reclaimed, say) is
@@ -323,8 +324,10 @@ async function runnerBackendFor(
         // A controller outage costs latency, never the job: drop the claim, create the pod directly.
         console.warn(`[runner] ${err.message}; creating the runner pod directly`);
         await claim.stop(false);
+        const abandonedMs = Date.now() - claimStarted;
         active = plain(err.message);
-        return active.start(signal);
+        const started = await active.start(signal);
+        return started.startup ? { ...started, startup: { ...started.startup, fallbackMs: abandonedMs } } : started;
       }
     },
     podEnded: () => active.podEnded(),
@@ -386,6 +389,7 @@ export async function dispatchToRunnerPod(submit: RunnerSubmit, opts: DispatchTo
         pod: startup?.pod ?? null,
         events,
         fallback: startup?.fallback,
+        fallbackMs: startup?.fallbackMs,
       }));
     }),
   });

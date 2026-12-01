@@ -28,7 +28,7 @@ import {
   type RunnerClass,
 } from '@eve/shared';
 import { isK8sConflict } from '../deployer/k8s-error.js';
-import type { RunnerPodStartup } from './k8s-runner.js';
+import { podReadyTimeoutMs, type RunnerPodStartup } from './k8s-runner.js';
 import type { RunnerPodBackend } from './runner-dispatch.js';
 import { parseDurationMs, runnerKube, type ClaimLike } from './runner-kube.js';
 
@@ -207,13 +207,26 @@ export function createSandboxClaimBackend(opts: {
       }
       const created = Date.now();
 
-      while (Date.now() - createRequested < claimTimeoutMs) {
+      // A claim the controller has not taken up within EVE_SANDBOX_CLAIM_TIMEOUT
+      // is given up for a plain pod (a controller outage costs latency, never
+      // the job). Once it has assigned a sandbox (a cold one, when the pool had
+      // no free pod) the claim is progressing: starting a plain pod instead would
+      // only boot a second pod beside it, so it gets the pod ready timeout.
+      let deadline = createRequested + claimTimeoutMs;
+      let progressing = false;
+      while (Date.now() < deadline) {
         const found = await kube().readCustom<ClaimLike>(opts.namespace, 'sandboxclaims', claimName, signal).catch((err) => {
           if (signal?.aborted) throw err;
           return null;
         });
         const status = found?.status;
         const ready = status?.conditions?.find((c) => c.type === 'Ready');
+        // A sandbox assigned and still starting; a Ready claim whose pod never
+        // shows its label is not progressing, and keeps the short deadline.
+        if (!progressing && status?.sandbox?.name && ready?.status !== 'True') {
+          progressing = true;
+          deadline = Math.max(deadline, createRequested + podReadyTimeoutMs());
+        }
         if (ready?.status === 'False' && ready.reason && TERMINAL_CLAIM_REASONS.has(ready.reason)) {
           throw new SandboxClaimUnavailable(`SandboxClaim ${claimName} failed: ${ready.reason}${ready.message ? ` (${ready.message})` : ''}`);
         }
@@ -234,7 +247,7 @@ export function createSandboxClaimBackend(opts: {
         }
         await delay(pollMs, undefined, { signal });
       }
-      throw new SandboxClaimUnavailable(`SandboxClaim ${claimName} was not Ready with its labelled pod within ${claimTimeoutMs}ms`);
+      throw new SandboxClaimUnavailable(`SandboxClaim ${claimName} was not Ready with its labelled pod within ${deadline - createRequested}ms${progressing ? '' : ' (no sandbox assigned)'}`);
     },
 
     async podEnded() {

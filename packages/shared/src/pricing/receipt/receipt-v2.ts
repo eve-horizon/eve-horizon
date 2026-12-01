@@ -44,6 +44,8 @@ export type ExecutionReceiptStartup = {
   /** Claimed to the worker receiving the job: the orchestrator's part of prepare_ms. */
   handoff_ms: number | null;
   egress_ms: number | null;
+  /** A SandboxClaim given up for a plain pod: the time it cost. */
+  fallback_ms: number | null;
   create_ms: number | null;
   /** Create sent to the pod (or claim) seen Ready: the whole wait for a pod. */
   ready_ms: number | null;

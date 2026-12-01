@@ -144,6 +144,25 @@ describe('runner pod backends', () => {
     expect(timings[0]).toMatchObject({ backend: 'pod', fallback: expect.stringContaining('did not answer /health') });
   });
 
+  it('keeps a cold claim the controller has taken up past the claim timeout, rather than boot a second pod', async () => {
+    kube.claim = 'progressing';
+    kube.claimReadyAfterReads = 12; // about 60 ms at the 5 ms poll, past the 30 ms claim timeout
+    const timings: RunnerStartupTiming[] = [];
+    const outcome = await run({}, { timings });
+    expect(outcome.success).toBe(true);
+    expect(podsCreated()).toEqual([]);
+    expect(submittedTo).toEqual(['http://10.1.0.7:4749/runner/submit']);
+    expect(timings[0]).toMatchObject({ backend: 'sandbox', ms: { fallback: null } });
+  });
+
+  it('times a claim given up for a plain pod apart from the egress check', async () => {
+    kube.claim = 'pending';
+    const timings: RunnerStartupTiming[] = [];
+    expect((await run({}, { timings })).success).toBe(true);
+    expect(timings[0].ms.fallback).toBeGreaterThanOrEqual(30);
+    expect(timings[0].ms.egress).toBeLessThan(timings[0].ms.fallback!);
+  });
+
   it('deletes a failed claim at once and falls back', async () => {
     kube.claim = 'failed';
     const outcome = await run();

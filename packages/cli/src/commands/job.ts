@@ -3213,6 +3213,7 @@ function formatReceiptText(receipt: ExecutionReceiptV2Like): void {
       ['prepare_ms', 'Prepare'],
       ['handoff_ms', '  Handoff'],
       ['egress_ms', 'Egress'],
+      ['fallback_ms', 'Claim given up'],
       ['create_ms', 'Create'],
       ['ready_ms', 'Pod ready'],
       ['schedule_ms', '  Schedule'],

@@ -457,6 +457,7 @@ export function receiptStartup(
     prepare_ms: Number.isFinite(dispatch) ? Math.max(0, dispatch - claimedAt.getTime()) : null,
     handoff_ms: Number.isFinite(received) ? Math.max(0, received - claimedAt.getTime()) : null,
     egress_ms: ms('egress'),
+    fallback_ms: ms('fallback'),
     create_ms: ms('create'),
     ready_ms: ms('ready'),
     schedule_ms: ms('schedule'),
