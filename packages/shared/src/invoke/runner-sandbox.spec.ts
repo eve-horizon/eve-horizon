@@ -124,9 +124,11 @@ describe('runner sandbox claims', () => {
       metadata: { name: 'eve-att-1-abcd1234', namespace: 'eve-runners' },
       spec: {
         warmPoolRef: { name: 'eve-runner-chat' },
-        additionalPodMetadata: { labels: {
-          [RUNNER_LABELS.projectId]: 'proj_shop', [RUNNER_LABELS.attemptId]: 'att-1', [RUNNER_LABELS.jobClass]: 'chat',
-        } },
+        additionalPodMetadata: {
+          labels: { [RUNNER_LABELS.projectId]: 'proj_shop', [RUNNER_LABELS.attemptId]: 'att-1', [RUNNER_LABELS.jobClass]: 'chat' },
+          // Never evicted while it runs a job.
+          annotations: { 'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false' },
+        },
         lifecycle: { shutdownPolicy: 'Delete' },
       },
     });

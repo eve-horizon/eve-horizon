@@ -30,13 +30,13 @@ describe('runner start-up timing', () => {
       backend: 'pod',
       runnerClass: 'job',
       workspace: 'emptyDir',
-      marks: { dispatch: ms(0) - 200, createRequested: ms(0) + 900, created: ms(1), readySeen: ms(9) + 300, health: ms(9) + 320, submitted: ms(9) + 350 },
+      marks: { received: ms(0) - 700, dispatch: ms(0) - 200, createRequested: ms(0) + 900, created: ms(1), readySeen: ms(9) + 300, health: ms(9) + 320, submitted: ms(9) + 350 },
       pod: pod(),
       events: [{ reason: 'Pulled', message: 'Successfully pulled image "worker@sha256:x" in 2.5s (2.6s including waiting). Image size: 1 bytes.', involvedObject: { fieldPath: 'spec.containers{runner}' } }],
     });
     expect(timing).toMatchObject({ backend: 'pod', runner_class: 'job', workspace: 'emptyDir', warm: false, node: 'node-a', requested: { cpu: '250m', memory: '512Mi' } });
     expect(timing.ms).toEqual({
-      egress: 1100, create: 100, ready: 8400, schedule: 1000, volume: 2000, init: 0, pull: 2500, start: 3000, boot: 2000,
+      worker: 500, egress: 1100, fallback: null, create: 100, ready: 8400, schedule: 1000, volume: 2000, init: 0, pull: 2500, start: 3000, boot: 2000,
       health: 20, submit: 30, total: 9550,
     });
     expect(timing.at.scheduled).toBe(t(2));

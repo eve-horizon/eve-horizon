@@ -120,8 +120,63 @@ describe('runner pod backends', () => {
     expect(pod.spec.runtimeClassName).toBe('gvisor');
     expect(pod.spec.nodeSelector).toMatchObject({ 'sandbox.gke.io/runtime': 'gvisor' });
     expect(pod.spec.volumes).toContainEqual(expect.objectContaining({ name: 'workspace', emptyDir: expect.any(Object) }));
+    expect(pod.metadata.annotations['cluster-autoscaler.kubernetes.io/safe-to-evict']).toBe('false');
     expect(submittedTo).toEqual(['http://10.2.0.9:4749/runner/submit']);
     expect(timings[0]).toMatchObject({ backend: 'pod', warm: false, fallback: expect.stringContaining('was not Ready') });
+  });
+
+  it('gives up a claimed pod that does not answer (its node going away) and creates a fresh pod', async () => {
+    vi.stubEnv('EVE_SANDBOX_CLAIM_HEALTH_TIMEOUT_MS', '40');
+    const answered = vi.fn(async (url: string) => {
+      if (url.startsWith('http://10.1.0.7')) throw new TypeError('fetch failed');
+      if (url.endsWith('/health')) return new Response('{}', { status: 200 });
+      submittedTo.push(url);
+      kube.phase = 'Succeeded';
+      return new Response('{"accepted":true}', { status: 202 });
+    });
+    vi.stubGlobal('fetch', answered);
+    const timings: RunnerStartupTiming[] = [];
+    const outcome = await run({}, { timings });
+    expect(outcome.success).toBe(true);
+    expect(kube.deleted('sandboxclaims').length).toBeGreaterThanOrEqual(1);
+    expect(podsCreated()).toHaveLength(1);
+    expect(submittedTo).toEqual(['http://10.2.0.9:4749/runner/submit']);
+    expect(timings[0]).toMatchObject({ backend: 'pod', fallback: expect.stringContaining('did not answer /health') });
+  });
+
+  it('keeps a cold claim the controller has taken up past the claim timeout, rather than boot a second pod', async () => {
+    kube.claim = 'progressing';
+    kube.claimReadyAfterReads = 12; // about 60 ms at the 5 ms poll, past the 30 ms claim timeout
+    const timings: RunnerStartupTiming[] = [];
+    const outcome = await run({}, { timings });
+    expect(outcome.success).toBe(true);
+    expect(podsCreated()).toEqual([]);
+    expect(submittedTo).toEqual(['http://10.1.0.7:4749/runner/submit']);
+    expect(timings[0]).toMatchObject({ backend: 'sandbox', ms: { fallback: null } });
+  });
+
+  it('fails a cold claim whose pod cannot start with that pod\'s reason, and starts no second pod', async () => {
+    kube.claim = 'progressing';
+    kube.claimReadyAfterReads = 1_000;
+    vi.stubEnv('EVE_K8S_POD_READY_TIMEOUT', '100ms');
+    // The cold sandbox's pod, named after it: no node has room.
+    kube.created.push({ kind: 'Pod', metadata: { name: 'eve-runner-cold', namespace: 'eve-runners' } });
+    kube.podStatus = () => pendingStatus();
+    const waits: PodWait[] = [];
+    const outcome = await run({}, { waits });
+    expect(outcome.success).toBe(false);
+    expect(outcome.error).toMatch(/^runner_pod_not_ready: runner pod eve-runner-cold was not ready within 0s: not scheduled \(Unschedulable: /);
+    expect(podsCreated()).toEqual([{ kind: 'Pod', metadata: { name: 'eve-runner-cold', namespace: 'eve-runners' } }]);
+    expect(waits.map((w) => w.stage)).toContain('unscheduled');
+    expect(kube.deleted('sandboxclaims')).toHaveLength(1);
+  });
+
+  it('times a claim given up for a plain pod apart from the egress check', async () => {
+    kube.claim = 'pending';
+    const timings: RunnerStartupTiming[] = [];
+    expect((await run({}, { timings })).success).toBe(true);
+    expect(timings[0].ms.fallback).toBeGreaterThanOrEqual(30);
+    expect(timings[0].ms.egress).toBeLessThan(timings[0].ms.fallback!);
   });
 
   it('deletes a failed claim at once and falls back', async () => {

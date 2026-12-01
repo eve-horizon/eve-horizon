@@ -53,6 +53,9 @@ export const RUNNER_SETTINGS = {
 /** How long a claim outlives its job's timeout before the controller removes it. */
 export const CLAIM_SHUTDOWN_MARGIN_SECONDS = 15 * 60;
 
+/** The cluster autoscaler's eviction annotation: a pod running a job is never evicted to shrink a node. */
+export const SAFE_TO_EVICT = 'cluster-autoscaler.kubernetes.io/safe-to-evict';
+
 export function runnerTemplateName(cls: RunnerClass): string {
   return `eve-runner-${cls}`;
 }
@@ -227,7 +230,10 @@ export function buildRunnerSandboxClaim(opts: {
     },
     spec: {
       warmPoolRef: { name: runnerTemplateName(opts.jobClass) },
-      additionalPodMetadata: { labels: runnerJobLabels(opts) },
+      // A claimed pod runs a job: the cluster autoscaler must never evict it to
+      // shrink a node (agent-sandbox marks warm pods evictable, and drops that
+      // mark at claim time; this makes it explicit).
+      additionalPodMetadata: { labels: runnerJobLabels(opts), annotations: { [SAFE_TO_EVICT]: 'false' } },
       // A safety net when the worker dies mid-job: the controller removes the claim and its pod.
       lifecycle: { shutdownTime: shutdown.toISOString(), shutdownPolicy: 'Delete' },
     },

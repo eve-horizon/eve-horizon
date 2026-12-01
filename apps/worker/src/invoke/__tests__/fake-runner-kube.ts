@@ -17,8 +17,10 @@ export class FakeRunnerKube implements RunnerKube {
   namespaces = new Set(['eve', 'eve-runners']);
   /** Warm pool replicas by pool name; a missing name is a pool not rendered. */
   pools: Record<string, number> = {};
-  /** How a claim answers: Ready with its pod's IP, not yet, or failed. */
-  claim: 'ready' | 'pending' | 'failed' = 'ready';
+  /** How a claim answers: Ready with its pod's IP, not yet, failed, or a cold sandbox assigned and Ready after `claimReadyAfterReads` reads. */
+  claim: 'ready' | 'pending' | 'failed' | 'progressing' = 'ready';
+  claimReadyAfterReads = 0;
+  private claimReads = 0;
   /** The pod a Ready claim hands over; found by its labels at the claim's IP. */
   claimedPod: PodLike & { metadata: { labels?: Record<string, string> } } | null = null;
   /** A created pod's status when read (default: Ready with an IP). */
@@ -114,6 +116,12 @@ export class FakeRunnerKube implements RunnerKube {
     if (plural === 'sandboxclaims') {
       if (this.gone.has(`${namespace}/claim/${name}`)) return null;
       const ip = this.claimedPod?.status?.podIP ?? '10.1.0.7';
+      this.claimReads += 1;
+      if (this.claim === 'progressing') {
+        return (this.claimReads > this.claimReadyAfterReads
+          ? { status: { conditions: [{ type: 'Ready', status: 'True' }], sandbox: { name: 'eve-runner-cold', podIPs: [ip] } } }
+          : { status: { conditions: [{ type: 'Ready', status: 'False', reason: 'DependenciesNotReady' }], sandbox: { name: 'eve-runner-cold' } } }) as T;
+      }
       const claim: ClaimLike = this.claim === 'ready'
         ? { status: { conditions: [{ type: 'Ready', status: 'True' }], sandbox: { name: 'eve-runner-x1', podIPs: [ip] } } }
         : this.claim === 'failed'

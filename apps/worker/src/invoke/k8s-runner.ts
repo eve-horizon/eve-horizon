@@ -11,6 +11,7 @@ import { spawn } from 'child_process';
 import { createHash } from 'crypto';
 import { existsSync } from 'node:fs';
 import {
+  SAFE_TO_EVICT,
   buildRunnerPod,
   podWait,
   serviceHelperEnv,
@@ -176,7 +177,8 @@ export function buildRunnerManifests(
     namespace,
     image: requiredEnv('EVE_RUNNER_IMAGE'),
     labels,
-    annotations,
+    // A pod running a job is never evicted by the cluster autoscaler to shrink a node.
+    annotations: { ...annotations, [SAFE_TO_EVICT]: 'false' },
     inboundKeySha256,
     workspace: plan.workspace === 'emptyDir' ? { kind: 'emptyDir', sizeLimit: plan.workspaceSize ?? '10Gi' } : { kind: 'pvc', claimName: pvcName },
     orgFs: plan.orgFs ?? null,
@@ -218,6 +220,8 @@ export interface RunnerPodStartup {
   created?: number;
   readySeen: number;
   fallback?: string;
+  /** Time spent on a claim given up before this pod was created. */
+  fallbackMs?: number;
 }
 
 /** The orchestrator fails an attempt that has not started this long after its claim (EVE_ORCH_ATTEMPT_INIT_TIMEOUT_SECONDS). */

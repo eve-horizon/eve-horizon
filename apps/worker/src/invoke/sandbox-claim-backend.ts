@@ -18,6 +18,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import {
+  podWait,
   RUNNER_LABELS,
   RUNNER_POOL_KEY_SHA256_ENV,
   SANDBOX_API_VERSION,
@@ -25,10 +26,11 @@ import {
   runnerJobLabels,
   runnerTemplateName,
   type PodLike,
+  type PodWait,
   type RunnerClass,
 } from '@eve/shared';
 import { isK8sConflict } from '../deployer/k8s-error.js';
-import type { RunnerPodStartup } from './k8s-runner.js';
+import { RunnerPodNotReady, podReadyTimeoutMs, type RunnerPodStartup } from './k8s-runner.js';
 import type { RunnerPodBackend } from './runner-dispatch.js';
 import { parseDurationMs, runnerKube, type ClaimLike } from './runner-kube.js';
 
@@ -153,6 +155,8 @@ export function createSandboxClaimBackend(opts: {
   /** SHA-256 of the worker's pool key: a claimed pod from a template with another key is not used. */
   poolKeySha256?: string;
   onPodCreated?: (meta: { runtime: string; backend: string; pod_name: string; namespace: string; claim: string }) => Promise<void>;
+  /** Each new reason a cold claim's pod is not ready yet (recorded so a stuck start says why). */
+  onWaiting?: (wait: PodWait) => Promise<void> | void;
 }): RunnerPodBackend & { claimName: string } {
   const claimName = sandboxClaimName(opts.submit.attempt_id);
   const attemptLabel = runnerJobLabels({ projectId: opts.submit.project_id, attemptId: opts.submit.attempt_id, jobClass: opts.jobClass })[RUNNER_LABELS.attemptId];
@@ -207,7 +211,17 @@ export function createSandboxClaimBackend(opts: {
       }
       const created = Date.now();
 
-      while (Date.now() - createRequested < claimTimeoutMs) {
+      // A claim the controller has not taken up within EVE_SANDBOX_CLAIM_TIMEOUT
+      // is given up for a plain pod (a controller outage costs latency, never
+      // the job). Once it has assigned a sandbox that is still starting (a cold
+      // one, when the pool had no free pod) the claim is progressing: a plain
+      // pod would only boot beside it, so it has until the pod ready timeout,
+      // one deadline from the claim's creation, and then fails with its pod's
+      // own reason rather than start a second pod past the init watchdog.
+      let deadline = createRequested + claimTimeoutMs;
+      let progressing: { sandbox: string } | null = null;
+      let last: PodWait = { stage: 'unscheduled', reason: 'waiting for the claim to be taken up', terminal: false };
+      while (Date.now() < deadline) {
         const found = await kube().readCustom<ClaimLike>(opts.namespace, 'sandboxclaims', claimName, signal).catch((err) => {
           if (signal?.aborted) throw err;
           return null;
@@ -216,6 +230,20 @@ export function createSandboxClaimBackend(opts: {
         const ready = status?.conditions?.find((c) => c.type === 'Ready');
         if (ready?.status === 'False' && ready.reason && TERMINAL_CLAIM_REASONS.has(ready.reason)) {
           throw new SandboxClaimUnavailable(`SandboxClaim ${claimName} failed: ${ready.reason}${ready.message ? ` (${ready.message})` : ''}`);
+        }
+        if (!progressing && status?.sandbox?.name && ready?.status === 'False') {
+          progressing = { sandbox: status.sandbox.name };
+          deadline = Math.max(deadline, createRequested + podReadyTimeoutMs());
+        }
+        if (progressing && ready?.status !== 'True') {
+          // The cold sandbox's pod is named after it: say why it is not ready, as for a plain pod.
+          const pod = await kube().readPod(opts.namespace, progressing.sandbox, signal).catch(() => null);
+          const wait = pod ? podWait(pod) : { stage: 'starting' as const, reason: `claim not ready: ${ready?.reason ?? 'pending'}${ready?.message ? ` (${ready.message})` : ''}`, terminal: false };
+          if (wait.terminal) throw new RunnerPodNotReady(progressing.sandbox, wait, Date.now() - createRequested, false);
+          if (wait.reason !== last.reason) {
+            last = wait;
+            await Promise.resolve(opts.onWaiting?.(wait)).catch(() => undefined);
+          }
         }
         const ip = status?.sandbox?.podIPs?.[0];
         const pod = ready?.status === 'True' && ip ? await claimedPod(ip, signal) : null;
@@ -234,6 +262,7 @@ export function createSandboxClaimBackend(opts: {
         }
         await delay(pollMs, undefined, { signal });
       }
+      if (progressing) throw new RunnerPodNotReady(progressing.sandbox, last, Date.now() - createRequested, true);
       throw new SandboxClaimUnavailable(`SandboxClaim ${claimName} was not Ready with its labelled pod within ${claimTimeoutMs}ms`);
     },
 

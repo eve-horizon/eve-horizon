@@ -302,6 +302,14 @@ describe('runner policies', () => {
     expect(cluster.names('eve')).toEqual([runnerName('proj-shop')]);
   });
 
+  it('refuses the job when the project profile cannot be read (it could be strict), writing nothing', async () => {
+    const cluster = fakeCluster(['eve-runners', 'eve']);
+    const { egress } = egressFor(cluster);
+    vi.spyOn(egress as unknown as { profile: () => Promise<unknown> }, 'profile').mockRejectedValue(new Error('connection terminated'));
+    await expect(egress.ensureRunnersForDispatch(SHOP)).rejects.toMatchObject({ name: 'RunnerEgressSyncError' });
+    expect(cluster.api.applyNetworkPolicy).not.toHaveBeenCalled();
+  });
+
   it('gives a legacy project only the allow-all companion, which the static deny needs', async () => {
     const cluster = fakeCluster(['eve-runners', 'eve']);
     const { egress } = egressFor(cluster);
