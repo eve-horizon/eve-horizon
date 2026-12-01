@@ -14,7 +14,7 @@
 // modules, and the Kubernetes client, which the runner never loads (the
 // worker does, lazily, from node_modules).
 import { build } from 'esbuild';
-import { statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -42,8 +42,19 @@ await build({
   keepNames: true,
   legalComments: 'eof',
   external,
+  // Node prints a deprecation warning (DEP0040) when code outside
+  // node_modules loads the built-in punycode, and everything in a bundle is
+  // outside node_modules. A harness run's stderr becomes the job's error
+  // text, so the userland package stands in (same API). It resolves from
+  // this package (absWorkingDir), where it is a devDependency.
+  alias: { punycode: 'punycode/' },
+  absWorkingDir: root,
   logLevel: 'warning',
 });
+
+if (/require\(["'](node:)?punycode["']\)/.test(readFileSync(outfile, 'utf8'))) {
+  throw new Error('bundle-runner: the bundle still requires the built-in punycode');
+}
 
 const mb = (statSync(outfile).size / 1e6).toFixed(1);
 console.log(`bundle-runner: dist/runner/main.bundle.js (${mb} MB)`);

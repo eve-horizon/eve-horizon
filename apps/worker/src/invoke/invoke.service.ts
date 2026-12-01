@@ -141,6 +141,7 @@ import { CHECKOUT_SETTINGS_RULE, holdCheckoutSettings } from '@eve/shared';
 import { selectedCodexAuth, type CodexAuthSelection } from '@eve/shared';
 import { dispatchToRunnerPod, runnerApiUrl, type RunnerOutcome } from './runner-dispatch.js';
 import { orgFsPodMount } from './org-fs-plan.js';
+import { resolveEveAgentCliCommand, type EveAgentCliCommand } from './eve-agent-cli-command.js';
 import { buildSanitizedHarnessEnv, buildAppApiEnvVars, mintJobAppLinkTokens } from '@eve/shared';
 import { GitWorkspace, type GitAuth as GitWorkspaceAuth } from '@eve/shared';
 import { resolveProjectSecrets, mintJobToken, updateSecret } from '@eve/shared';
@@ -2442,27 +2443,9 @@ export class InvokeService implements OnModuleInit {
     );
   }
 
-  private async resolveEveAgentCliCommand(): Promise<{
-    binary: string;
-    prefixArgs: string[];
-  }> {
-    if (process.env.EVE_AGENT_CLI_PATH) {
-      return { binary: process.env.EVE_AGENT_CLI_PATH, prefixArgs: [] };
-    }
-
-    // The bundled CLI first: in a runner pod (gVisor) it starts in a fraction
-    // of the time its ~965-file module graph takes (scripts/bundle.mjs).
-    const dist = path.resolve(process.cwd(), '..', '..', 'packages', 'eve-agent-cli', 'dist');
-    const candidates = process.env.EVE_AGENT_CLI_UNBUNDLED === '1' ? ['index.js'] : ['index.bundle.js', 'index.js'];
-    for (const file of candidates) {
-      try {
-        await fs.stat(path.join(dist, file));
-        return { binary: process.execPath, prefixArgs: [path.join(dist, file)] };
-      } catch {
-        // try the next
-      }
-    }
-    return { binary: 'eve-agent-cli', prefixArgs: [] };
+  /** A method so tests can stub it (eve-agent-cli-command.ts). */
+  private resolveEveAgentCliCommand(): Promise<EveAgentCliCommand> {
+    return resolveEveAgentCliCommand();
   }
 
   /**

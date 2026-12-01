@@ -6,7 +6,7 @@
 // where Node's module resolution is slow (gVisor): the unbundled CLI loads
 // about 965 files, nearly all of them from @eve/shared, the bundle one.
 import { build } from 'esbuild';
-import { statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -25,7 +25,18 @@ await build({
   legalComments: 'eof',
   // Never reached from the CLI; kept out so the bundle has no native or optional modules.
   external: ['@kubernetes/client-node', 'pg-native'].flatMap((name) => [name, `${name}/*`]),
+  // Node prints a deprecation warning (DEP0040) when code outside
+  // node_modules loads the built-in punycode, and everything in a bundle is
+  // outside node_modules. A harness run's stderr becomes the job's error
+  // text, so the userland package stands in (same API). It resolves from
+  // this package (absWorkingDir), where it is a devDependency.
+  alias: { punycode: 'punycode/' },
+  absWorkingDir: root,
   logLevel: 'warning',
 });
+
+if (/require\(["'](node:)?punycode["']\)/.test(readFileSync(outfile, 'utf8'))) {
+  throw new Error('eve-agent-cli bundle: the bundle still requires the built-in punycode');
+}
 
 console.log(`eve-agent-cli bundle: dist/index.bundle.js (${(statSync(outfile).size / 1e6).toFixed(1)} MB)`);

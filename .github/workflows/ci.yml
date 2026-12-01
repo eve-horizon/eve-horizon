@@ -45,7 +45,16 @@ jobs:
         run: node apps/worker/scripts/smoke-runner-bundle.mjs
 
       - name: Agent CLI bundle smoke test
-        run: test -f packages/eve-agent-cli/dist/index.bundle.js && node packages/eve-agent-cli/bin/eve-agent-cli.js --help | grep -q 'Usage: eve-agent-cli'
+        # A harness run through the bundle against the stub harness: its
+        # stderr becomes the job's error text, so it must stay empty (no
+        # deprecation or other warnings from bundled code).
+        run: |
+          test -f packages/eve-agent-cli/dist/index.bundle.js
+          node packages/eve-agent-cli/bin/eve-agent-cli.js --help | grep -q 'Usage: eve-agent-cli'
+          ws=$(mktemp -d)
+          PATH="$PWD/tests/fixtures/bin:$PATH" node packages/eve-agent-cli/bin/eve-agent-cli.js --harness mclaude --workspace "$ws" --prompt smoke > "$ws.out" 2> "$ws.err"
+          grep -q 'Hello from stub mclaude' "$ws.out"
+          if [ -s "$ws.err" ]; then echo "eve-agent-cli wrote to stderr:"; cat "$ws.err"; exit 1; fi
 
       - name: API list response contract gate
         run: pnpm check:api-list-responses

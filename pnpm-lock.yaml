@@ -378,6 +378,9 @@ importers:
       esbuild:
         specifier: ^0.27.3
         version: 0.27.3
+      punycode:
+        specifier: ^2.3.1
+        version: 2.3.1
       typescript:
         specifier: ^5.7.0
         version: 5.9.3
@@ -485,6 +488,9 @@ importers:
       esbuild:
         specifier: ^0.27.3
         version: 0.27.3
+      punycode:
+        specifier: ^2.3.1
+        version: 2.3.1
       typescript:
         specifier: ^5.7.0
         version: 5.9.3
