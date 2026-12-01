@@ -33,11 +33,15 @@ ENV EVE_BUILD_VERSION=${EVE_BUILD_VERSION}
 ENV EVE_BUILD_SHA=${EVE_BUILD_SHA}
 ENV EVE_BUILD_TIME=${EVE_BUILD_TIME}
 
+# PostgreSQL's apt signing key, vendored (docker/keys/README.md): no network
+# fetch at build time; the fingerprint is checked before it is trusted.
+COPY docker/keys/postgresql-apt-ACCC4CF8.asc /tmp/pgdg.asc
 # Install postgresql-client for managed DB snapshot operations (pg_dump, pg_restore, psql)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gnupg lsb-release curl ca-certificates \
   && echo "deb http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
-  && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /etc/apt/trusted.gpg.d/pgdg.gpg \
+  && gpg --show-keys --with-colons /tmp/pgdg.asc | grep -q '^fpr:::::::::B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8:' \
+  && gpg --dearmor -o /etc/apt/trusted.gpg.d/pgdg.gpg /tmp/pgdg.asc && rm /tmp/pgdg.asc \
   && apt-get update && apt-get install -y --no-install-recommends postgresql-client-16 \
   && rm -rf /var/lib/apt/lists/*
 
