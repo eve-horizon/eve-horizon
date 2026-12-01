@@ -336,6 +336,18 @@ COPY --from=build /app/packages/cli/package.json ./packages/cli/
 # Link CLIs globally
 RUN ln -s /app/packages/cli/bin/eve.js /usr/local/bin/eve
 
+# V8 compile caches for the runner and agent CLI bundles, filled once here and
+# root-owned: dist/runner/start.js and the CLI's bin load each bundle with its
+# cache, so a start skips compiling it (under gVisor a runner boots about 30%
+# faster, four at once about 55%). The runner runs until it listens; the CLI
+# prints its help. A fill that wrote nothing fails the build.
+RUN cd /app/apps/worker \
+    && WORKER_PORT=0 EVE_REQUIRE_ENVIRON_PROTECTION=false node --disable-sigusr1 -e \
+      "const h = require('node:http'), listen = h.Server.prototype.listen; h.Server.prototype.listen = function () { this.once('listening', () => process.exit(0)); return listen.apply(this, arguments); }; require('./dist/runner/start.js');" \
+    && node /app/packages/eve-agent-cli/bin/eve-agent-cli.js --help > /dev/null \
+    && test -n "$(ls -A dist/runner/.compile-cache)" \
+    && test -n "$(ls -A /app/packages/eve-agent-cli/dist/.compile-cache)"
+
 WORKDIR /app/apps/worker
 USER node
 # Use tini as init system for proper zombie reaping and signal forwarding

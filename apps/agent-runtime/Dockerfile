@@ -109,6 +109,10 @@ COPY --from=build /app/packages/cli/dist ./packages/cli/dist
 COPY --from=build /app/packages/cli/bin ./packages/cli/bin
 COPY --from=build /app/packages/cli/package.json ./packages/cli/
 RUN ln -sf /app/packages/eve-agent-cli/bin/eve-agent-cli.js /usr/local/bin/eve-agent-cli
+# V8 compile cache for the agent CLI bundle, filled once here and root-owned:
+# the CLI's bin loads the bundle with it, so a start skips compiling it.
+RUN node /app/packages/eve-agent-cli/bin/eve-agent-cli.js --help > /dev/null \
+    && test -n "$(ls -A /app/packages/eve-agent-cli/dist/.compile-cache)"
 RUN ln -sf /app/packages/cli/bin/eve.js /usr/local/bin/eve
 # Execute-only copy of node for the runtime itself. The kernel marks a process
 # non-dumpable when it executes a binary its user cannot read, so harnesses
