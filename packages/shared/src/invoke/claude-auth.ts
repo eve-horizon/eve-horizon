@@ -180,12 +180,65 @@ export function scrubClaudeAuthEnv(
   };
 }
 
+/**
+ * Claude Code's provider switches (CLAUDE_CODE_USE_*): the ones that send it
+ * somewhere other than ANTHROPIC_BASE_URL. Other CLAUDE_CODE_USE_* names are
+ * feature flags and are left alone.
+ */
+export const CLAUDE_CODE_PROVIDER_SWITCHES: readonly string[] = [
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+  'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+  'CLAUDE_CODE_USE_MANTLE',
+  'CLAUDE_CODE_USE_GATEWAY',
+];
+
+/**
+ * Whether an env key routes or authenticates Claude Code: the Anthropic API
+ * settings (ANTHROPIC_*: keys, tokens, base URL, models), the provider
+ * switches, OAuth, the subagent model, and Bedrock's bearer token.
+ */
+export function isClaudeCodeRoutingKey(key: string): boolean {
+  return /^ANTHROPIC_/.test(key)
+    || CLAUDE_CODE_PROVIDER_SWITCHES.includes(key)
+    || /^CLAUDE_CODE_OAUTH_/.test(key)
+    || key === 'CLAUDE_OAUTH_EXPIRES_AT'
+    || key === 'CLAUDE_CODE_SUBAGENT_MODEL'
+    || key === 'AWS_BEARER_TOKEN_BEDROCK';
+}
+
+/**
+ * For Claude Code against another provider (zai): every routing or
+ * credential key is removed from `env`, then the adapter's own (`routing`)
+ * put back, so no project secret, env override or Anthropic credential can
+ * send the job, or the provider's key, anywhere else. Returns the keys
+ * removed.
+ */
+export function pinClaudeCodeRouting(
+  env: Record<string, string | undefined>,
+  routing: Record<string, string | undefined>,
+): string[] {
+  const removed: string[] = [];
+  for (const key of Object.keys(env)) {
+    if (isClaudeCodeRoutingKey(key) && !Object.prototype.hasOwnProperty.call(routing, key)) {
+      delete env[key];
+      removed.push(key);
+    }
+  }
+  for (const [key, value] of Object.entries(routing)) {
+    if (isClaudeCodeRoutingKey(key) && value !== undefined) env[key] = value;
+  }
+  return removed.sort();
+}
+
 export async function prepareClaudeRuntimeConfig(
   repoPath: string,
   sourceConfigDir: string,
   jobUserHome: string,
   attemptId: string,
-  harness: 'claude' | 'mclaude',
+  harness: 'claude' | 'mclaude' | 'zai',
   variant?: string,
 ): Promise<ClaudeRuntimeConfig> {
   const configDir = path.join(

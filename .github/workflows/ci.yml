@@ -53,7 +53,7 @@ jobs:
           node packages/eve-agent-cli/bin/eve-agent-cli.js --help | grep -q 'Usage: eve-agent-cli'
           ws=$(mktemp -d)
           PATH="$PWD/tests/fixtures/bin:$PATH" node packages/eve-agent-cli/bin/eve-agent-cli.js --harness mclaude --workspace "$ws" --prompt smoke > "$ws.out" 2> "$ws.err"
-          grep -q 'Hello from stub mclaude' "$ws.out"
+          grep -q 'Hello from stub claude' "$ws.out"
           if [ -s "$ws.err" ]; then echo "eve-agent-cli wrote to stderr:"; cat "$ws.err"; exit 1; fi
 
       - name: API list response contract gate

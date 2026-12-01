@@ -53,7 +53,6 @@ preflight_check() {
     "$HOME/.npm"
     "$HOME/.local"
     "$HOME/.claude"
-    "$HOME/.cc-mirror"
     "$HOME/.code"
     "$HOME/.codex"
   )
@@ -90,19 +89,15 @@ ensure_env_aliases() {
   fi
 }
 
-# The harness variants (mclaude, zai) are built into the image, and a failed
-# build fails the image. Nothing is installed here: this script holds every
-# worker secret, so it never fetches code over the network. A variant missing
-# from the image (a custom image built without cc-mirror) is reported, and
-# that harness is unavailable.
-report_missing_variants() {
-  local name
-  for name in mclaude zai; do
-    # Existence check only (nothing is executed), so the job PATH is fine here.
-    if ! PATH="$SERVICE_JOB_PATH" command -v "$name" >/dev/null 2>&1; then
-      echo "WARNING: $name is not in this image; the $name harness is unavailable" >&2
-    fi
-  done
+# claude, mclaude and zai all run the one Claude Code install (`claude`), built
+# into the image. Nothing is installed here: this script holds every worker
+# secret, so it never fetches code over the network. An image built without
+# it (INSTALL_CLAUDE=false) is reported, and those harnesses are unavailable.
+report_missing_claude() {
+  # Existence check only (nothing is executed), so the job PATH is fine here.
+  if ! PATH="$SERVICE_JOB_PATH" command -v claude >/dev/null 2>&1; then
+    echo "WARNING: claude is not in this image; the claude, mclaude and zai harnesses are unavailable" >&2
+  fi
 }
 
 # Runner pods only: toolchains and app CLIs copied in by init containers. A
@@ -159,7 +154,7 @@ fi
 
 preflight_check
 ensure_env_aliases
-report_missing_variants
+report_missing_claude
 write_claude_credentials
 write_codex_credentials
 

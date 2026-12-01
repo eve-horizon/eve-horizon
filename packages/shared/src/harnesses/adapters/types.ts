@@ -26,6 +26,16 @@ export type HarnessHelpers = {
     variant?: string;
   }) => Promise<HarnessAuthResolution>;
   resolveCodeAuth: (options?: { configDir?: string }) => Promise<HarnessAuthResolution>;
+  /**
+   * A per-job Claude Code config dir outside the checkout, seeded from
+   * `configDir` (credential files never copied), with no Claude credentials
+   * written: for Claude Code against another provider (zai).
+   */
+  prepareClaudeConfigDir: (options: {
+    configDir: string;
+    harness: 'zai';
+    variant?: string;
+  }) => Promise<string>;
 };
 
 export type HarnessContext = {

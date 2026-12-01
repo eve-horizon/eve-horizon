@@ -119,10 +119,9 @@ RUN corepack enable
 # Directory purposes:
 #   /home/node/.npm          - npm cache
 #   /home/node/.cache        - general cache (pnpm, etc)
-#   /home/node/.local/bin    - cc-mirror installs CLI tools here
+#   /home/node/.local/bin    - user-installed CLI tools
 #   /home/node/.local/share  - XDG data directory
 #   /home/node/.claude       - claude code credentials
-#   /home/node/.cc-mirror    - cc-mirror config
 #   /home/node/.code         - every code auth
 #   /home/node/.codex        - openai codex auth
 #   /home/node/.config       - XDG config directory
@@ -214,7 +213,6 @@ FROM node-image AS runtime-setup
 # Harness sizes (approximate):
 #   - gemini-cli:  440MB
 #   - codex:       355MB
-#   - cc-mirror:    92MB (multi-harness router, recommended)
 #   - code:         88MB
 #   - claude-code:  84MB
 #   - skills:        ~4MB (skill management, skills.sh)
@@ -224,7 +222,6 @@ ARG INSTALL_CODEX=true
 ARG INSTALL_GEMINI=true
 ARG INSTALL_CODE=true
 ARG INSTALL_PI=true
-ARG INSTALL_MIRROR=true
 ARG INSTALL_SKILLS=true
 
 # Harness CLIs at the exact versions locked in docker/harness-clis, installed
@@ -233,26 +230,10 @@ ARG INSTALL_SKILLS=true
 COPY docker/harness-clis/ /opt/harness-clis/
 RUN /opt/harness-clis/install.sh
 
-# Create cc-mirror variants (mclaude, zai) for harness invocation, on the same
-# Claude Code version as `claude`. A variant that cannot be built fails the
-# image build: the entrypoint installs nothing at start, so a variant missing
-# from the image would leave its harness unavailable.
-# Note: This runs as root but creates files in /home/node/.cc-mirror and /home/node/.local/bin
-# The zai API key is stripped from settings.json after creation - keys are passed via env at runtime
-# Without cc-mirror (INSTALL_MIRROR=false), mclaude is a shim for claude.
-RUN set -eu; \
-    if command -v cc-mirror >/dev/null 2>&1; then \
-      claude_version="$(node -p 'require("/opt/harness-clis/package.json").dependencies["@anthropic-ai/claude-code"]')"; \
-      HOME=/home/node cc-mirror quick --provider mirror --name mclaude --claude-version "$claude_version" --no-tweak --yes --no-shell-env; \
-      # Z.ai provider (GLM models). cc-mirror needs an API key to create the
-      # variant; the placeholder is stripped so the runtime env var takes
-      # precedence (the wrapper exports settings.json env vars over it).
-      HOME=/home/node cc-mirror quick --provider zai --name zai --claude-version "$claude_version" --no-tweak --api-key "placeholder" --yes --no-shell-env; \
-      node -e "const fs=require('fs'); const f='/home/node/.cc-mirror/zai/config/settings.json'; const d=JSON.parse(fs.readFileSync(f)); delete d.env.ANTHROPIC_API_KEY; fs.writeFileSync(f,JSON.stringify(d,null,2));"; \
-      test -x /home/node/.local/bin/mclaude; \
-      test -x /home/node/.local/bin/zai; \
-      chown -R node:node /home/node/.cc-mirror /home/node/.local; \
-    elif command -v claude >/dev/null 2>&1; then \
+# claude, mclaude and zai all run the one Claude Code install (eve-agent-cli
+# starts `claude`; zai's env points it at Z.ai). An `mclaude` command stays
+# for scripts that call it by name.
+RUN if command -v claude >/dev/null 2>&1; then \
       printf '#!/bin/sh\nexec claude "$@"\n' > /usr/local/bin/mclaude && chmod +x /usr/local/bin/mclaude; \
     fi
 
@@ -275,7 +256,6 @@ RUN mkdir -p \
     /home/node/.local/bin \
     /home/node/.local/share \
     /home/node/.claude \
-    /home/node/.cc-mirror \
     /home/node/.code \
     /home/node/.codex \
     /home/node/.config \
@@ -605,7 +585,6 @@ RUN mkdir -p \
     /home/node/.local/bin \
     /home/node/.local/share \
     /home/node/.claude \
-    /home/node/.cc-mirror \
     /home/node/.code \
     /home/node/.codex \
     /home/node/.config \

@@ -33,7 +33,13 @@ function context(harness: HarnessName, workspace: string, env: Record<string, st
     harness,
     prompt: 'Review the change',
     permission: 'yolo',
-    env: { PATH: process.env.PATH, EVE_HARNESS_CHECKOUT_SETTINGS: 'strict', ...env },
+    env: {
+      PATH: process.env.PATH,
+      EVE_HARNESS_CHECKOUT_SETTINGS: 'strict',
+      // What the shared zai adapter sets; eve-agent-cli refuses zai without it.
+      ...(harness === 'zai' ? { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'zai-key' } : {}),
+      ...env,
+    },
     workspace,
     ...extra,
   };

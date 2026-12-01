@@ -128,6 +128,7 @@ import {
   createJobUserHome,
   selectClaudeAuth,
   scrubClaudeAuthEnv,
+  pinClaudeCodeRouting,
   prepareClaudeRuntimeConfig,
   materializeClaudeCredentials,
   redactAuthDecision,
@@ -1625,6 +1626,14 @@ export class InvokeService implements OnModuleInit {
         };
       },
       resolveCodeAuth: (options) => this.resolveCodeAuth(invocationWithOptions, harnessName, resolvedSecrets, { ...options, jobUserHome, repoPath }),
+      prepareClaudeConfigDir: async (options) => (await prepareClaudeRuntimeConfig(
+        repoPath,
+        options.configDir,
+        jobUserHome,
+        invocationWithOptions.attemptId,
+        options.harness,
+        options.variant ?? invocationWithOptions.variant,
+      )).configDir,
     };
 
     // baseEnv is a read context for adapter resolution.
@@ -1743,6 +1752,11 @@ export class InvokeService implements OnModuleInit {
         }),
     });
     Object.assign(adapterEnv, envOverrideResult.env);
+    if (harnessName === 'zai') {
+      // Claude Code pointed at Z.ai: only the adapter routes it. Names only.
+      const removed = pinClaudeCodeRouting(adapterEnv, harnessOptionsResolved.env ?? {});
+      if (removed.length > 0) console.log(`[zai] ${invocationWithOptions.attemptId}: removed Claude Code routing env (only the zai adapter routes zai): ${removed.join(', ')}`);
+    }
     if (isClaudeHarness) {
       const { scrubbedKeys } = scrubClaudeAuthEnv(adapterEnv, claudeAuthDecision);
       await this.logClaudeAuthSelected(

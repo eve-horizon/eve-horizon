@@ -9,7 +9,6 @@
     "@just-every/code": "0.6.196",
     "@mariozechner/pi-coding-agent": "0.73.1",
     "@openai/codex": "0.171.0",
-    "cc-mirror": "2.2.3",
     "skills": "1.5.3"
   }
 }

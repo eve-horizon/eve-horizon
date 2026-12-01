@@ -21,7 +21,6 @@ of service (which may require a separate account or API key):
 | Claude Code | `@anthropic-ai/claude-code` | Anthropic |
 | Codex CLI | `@openai/codex` | OpenAI |
 | Gemini CLI | `@google/gemini-cli` | Google |
-| cc-mirror (mints the `mclaude` / `zai` Claude Code variants) | `cc-mirror` | see package |
 
 If you build and distribute Eve Horizon container images, those images contain
 the above third-party tools and you are responsible for complying with their

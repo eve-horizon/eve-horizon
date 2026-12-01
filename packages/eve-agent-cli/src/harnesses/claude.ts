@@ -1,18 +1,34 @@
-import { CHECKOUT_SETTINGS_ENV, normalizeClaudeCodeModelAlias, resolveClaudeConfigDir, strictClaudeSettingsArgs } from '@eve/shared';
+import { CHECKOUT_SETTINGS_ENV, CLAUDE_CODE_PROVIDER_SWITCHES, normalizeClaudeCodeModelAlias, resolveClaudeConfigDir, strictClaudeSettingsArgs } from '@eve/shared';
 import type { CliHarnessAdapter, CliContext, HarnessCommand } from './types';
 
 const CLAUDE_ARGS = ['--print', '--verbose', '--output-format', 'stream-json'];
 
 type ClaudeFamilyOptions = {
-  /** Config-dir namespace under .agent/harnesses/<name> and the binary to invoke. */
+  /**
+   * The harness, and its config-dir namespace under .agent/harnesses/<name>.
+   * All three run the one Claude Code install (`claude`); zai's env points it
+   * at Z.ai (the shared zai adapter).
+   */
   name: 'claude' | 'mclaude' | 'zai';
   /**
-   * The direct `claude` binary supports interactive '--permission-mode default'.
-   * The cc-mirror wrappers (mclaude/zai) run streaming/headless where 'default'
-   * cannot prompt, so it falls back to '--dangerously-skip-permissions' (yolo);
-   * the sandbox provides security, not permission prompts.
+   * claude keeps '--permission-mode default'. mclaude and zai run headless,
+   * where 'default' cannot prompt, so it falls back to
+   * '--dangerously-skip-permissions' (yolo); the sandbox provides security,
+   * not permission prompts.
    */
   defaultPermissionToYolo: boolean;
+  /**
+   * Tools the provider's endpoint cannot serve: Z.ai has no server-side web
+   * search, and WebFetch's preflight goes to Anthropic.
+   */
+  disallowedTools?: string[];
+  /**
+   * Another provider's endpoint (zai): the env must carry its base URL and
+   * bearer token (the shared adapter sets them), and any Anthropic API key,
+   * OAuth token or cloud-provider switch is dropped, so the harness never
+   * falls back to Anthropic or sends the key elsewhere.
+   */
+  foreignProvider?: boolean;
 };
 
 function buildClaudeFamilyCommand(
@@ -20,6 +36,14 @@ function buildClaudeFamilyCommand(
   opts: ClaudeFamilyOptions,
 ): { command: HarnessCommand; warnings: string[] } {
   const env = { ...ctx.env };
+  if (opts.foreignProvider) {
+    if (!env.ANTHROPIC_BASE_URL || !env.ANTHROPIC_AUTH_TOKEN) {
+      throw new Error(`${opts.name} needs ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN for its provider (set by the ${opts.name} adapter)`);
+    }
+    for (const key of Object.keys(env)) {
+      if (key === 'ANTHROPIC_API_KEY' || /^CLAUDE_CODE_OAUTH_/.test(key) || CLAUDE_CODE_PROVIDER_SWITCHES.includes(key)) delete env[key];
+    }
+  }
   if (!ctx.configDirResolved || !env.CLAUDE_CONFIG_DIR) {
     env.CLAUDE_CONFIG_DIR = resolveClaudeConfigDir(opts.name, ctx.variant, {
       repoPath: ctx.workspace,
@@ -40,8 +64,9 @@ function buildClaudeFamilyCommand(
     args.push(...strictClaudeSettingsArgs(ctx.workspace, env.CLAUDE_CONFIG_DIR, opts.name));
   }
 
-  // zai models (glm-*) must not go through the Claude Code alias normalizer
-  const model = opts.name === 'zai' ? ctx.model : normalizeClaudeCodeModelAlias(ctx.model);
+  // zai models (glm-*) must not go through the Claude Code alias normalizer;
+  // an explicit model (a tier alias by default) wins over ANTHROPIC_MODEL.
+  const model = opts.name === 'zai' ? (ctx.model || 'sonnet') : normalizeClaudeCodeModelAlias(ctx.model);
   if (model) {
     args.push('--model', model);
   }
@@ -61,10 +86,14 @@ function buildClaudeFamilyCommand(
     args.push('--dangerously-skip-permissions');
   }
 
+  if (opts.disallowedTools?.length) {
+    args.push('--disallowedTools', opts.disallowedTools.join(','));
+  }
+
   // In --print mode Claude Code reads the prompt from stdin.
   return {
     command: {
-      binary: opts.name,
+      binary: 'claude',
       args,
       env,
       stdin: ctx.prompt,
@@ -93,4 +122,6 @@ export const mclaudeAdapter = createClaudeFamilyAdapter({
 export const zaiAdapter = createClaudeFamilyAdapter({
   name: 'zai',
   defaultPermissionToYolo: true,
+  disallowedTools: ['WebSearch', 'WebFetch'],
+  foreignProvider: true,
 });

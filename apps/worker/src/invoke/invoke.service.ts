@@ -48,6 +48,7 @@ import {
   selectClaudeAuth,
   scrubClaudeAuthEnv,
   prepareClaudeRuntimeConfig,
+  pinClaudeCodeRouting,
   materializeClaudeCredentials,
   redactAuthDecision,
   readClaudeApiKeySource,
@@ -1927,6 +1928,14 @@ export class InvokeService implements OnModuleInit {
           },
           resolveCodeAuth: (options?: { configDir?: string }) =>
             this.resolveCodeAuth(effectiveInvocation, harness, resolvedSecrets, { ...options, env: baseEnv, jobUserHome, repoPath }),
+          prepareClaudeConfigDir: async (options) => (await prepareClaudeRuntimeConfig(
+            repoPath,
+            options.configDir,
+            jobUserHome,
+            effectiveInvocation.attemptId,
+            options.harness,
+            options.variant ?? invocationWithOptions.variant,
+          )).configDir,
         };
 
         const options = await adapter.buildOptions({
@@ -1970,6 +1979,11 @@ export class InvokeService implements OnModuleInit {
         });
         Object.assign(harnessEnv, envOverrideResult.env);
         let claudeAuthFailureMessage: string | undefined;
+        if (harness === 'zai') {
+          // Claude Code pointed at Z.ai: only the adapter routes it. Names only.
+          const removed = pinClaudeCodeRouting(harnessEnv, options.env ?? {});
+          if (removed.length > 0) console.log(`[zai] ${effectiveInvocation.attemptId}: removed Claude Code routing env (only the zai adapter routes zai): ${removed.join(', ')}`);
+        }
         if (isClaudeHarness) {
           const { scrubbedKeys } = scrubClaudeAuthEnv(harnessEnv, claudeAuthDecision);
           await this.logClaudeAuthSelected(
@@ -2286,15 +2300,12 @@ export class InvokeService implements OnModuleInit {
   private async readClaudeCredentialsFile(): Promise<OAuthTokens | null> {
     const homeDir = process.env.HOME || os.homedir();
     const xdgConfigHome = process.env.XDG_CONFIG_HOME || path.join(homeDir, '.config');
-    const ccConfigDir =
-      process.env.CLAUDE_CONFIG_DIR ||
-      path.join(homeDir, '.cc-mirror', 'mclaude', 'config');
     const candidates = [
       path.join(homeDir, '.claude', '.credentials.json'),
       path.join(homeDir, '.claude', 'credentials.json'),
       path.join(xdgConfigHome, 'claude', '.credentials.json'),
       path.join(xdgConfigHome, 'claude', 'credentials.json'),
-      path.join(ccConfigDir, '.credentials.json'),
+      ...(process.env.CLAUDE_CONFIG_DIR ? [path.join(process.env.CLAUDE_CONFIG_DIR, '.credentials.json')] : []),
     ];
 
     for (const candidate of candidates) {
