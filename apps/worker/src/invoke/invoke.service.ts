@@ -1842,10 +1842,16 @@ export class InvokeService implements OnModuleInit {
           reason: 'auth_probe',
         });
       } else {
-        await materializeWorkspaceSkills(repoPath, {
+        const skillsStartedAt = Date.now();
+        const skills = await materializeWorkspaceSkills(repoPath, {
           skillMode: typeof effectiveInvocation.data?.skill_mode === 'string'
             ? effectiveInvocation.data.skill_mode
             : 'runtime',
+        });
+        await this.logLifecycleEvent(effectiveInvocation.attemptId, 'workspace', 'log', {
+          kind: 'skills_materialized',
+          count: skills.materialized.length,
+          ms: Date.now() - skillsStartedAt,
         });
       }
 

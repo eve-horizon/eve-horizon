@@ -350,7 +350,17 @@ export async function resolveManifestSkillSources(
   }
 
   const projectSlug = readProjectSlug(manifest, projectRoot);
+  // Runtime reads a vendored remote pack from the repo (.eve/materialized-skills)
+  // without fetching it: runtime materialization is filesystem-only.
+  const vendoredIndex = opts.runtimeOnly !== false ? readMaterializedSkillsIndex(projectRoot) : null;
   for (const pack of mode.packs) {
+    const vendored = vendoredIndex && isRemotePackSource(pack.source)
+      ? vendoredPackSkillSource(projectRoot, vendoredIndex, pack, mode.installAgents)
+      : null;
+    if (vendored) {
+      sources.push(vendored);
+      continue;
+    }
     const resolved = await resolvePack(pack, projectSlug, projectRoot);
     sources.push(buildResolvedPackSkillSource(resolved, pack, mode.installAgents));
   }
@@ -408,6 +418,37 @@ export function resolveSkillsTxtSkillSources(
   }
 
   return out;
+}
+
+/**
+ * A remote pack at its pinned ref, read from the vendored copy that
+ * `eve skills materialize manifest` wrote; null when it was not vendored
+ * (the caller then fetches it).
+ */
+function vendoredPackSkillSource(
+  projectRoot: string,
+  index: MaterializedSkillsIndex,
+  entry: PackEntry,
+  fallbackInstallAgents: string[],
+): ResolvedSkillSource | null {
+  if (!entry.ref) return null;
+  const id = buildSkillSourceId(entry.source, entry.ref);
+  const match = index.sources.find((s) => s.id === id && s.source === entry.source && s.ref === entry.ref);
+  if (!match) return null;
+  const root = path.join(projectRoot, MATERIALIZED_SKILLS_DIR);
+  return {
+    id,
+    source: entry.source,
+    ref: entry.ref,
+    origin: 'manifest-pack',
+    sourceType: 'vendored',
+    resolvedRoot: root,
+    installAgents: normalizeInstallAgents(entry.install_agents ?? fallbackInstallAgents),
+    skills: match.skills.map((skill) => {
+      const skillPath = path.join(root, skill.materialized_path);
+      return { ...discoverSkillDefinition(skillPath), installName: skill.install_name, skillPath };
+    }),
+  };
 }
 
 function buildResolvedPackSkillSource(
