@@ -133,6 +133,16 @@ async function handleMaterialize(positionals: string[], flags: Record<string, Fl
 /**
  * Install a single skill source for all supported agents.
  */
+/**
+ * `skills add` for one source and every agent at once: one process (and, for
+ * a remote source, one fetch) instead of one per agent. In a runner pod each
+ * `skills` start costs about a second or more, and a project with six
+ * sources and four agents paid for 24 of them on every job.
+ */
+export function skillsAddArgs(source: string, agents: readonly string[]): string[] {
+  return ['add', source, ...agents.flatMap((agent) => ['-a', agent]), '-s', '*', '-y', '--full-depth'];
+}
+
 function installSkill(skillsBin: string, skill: SkillSource, projectRoot: string): void {
   console.log(`  Installing: ${skill.source} (${skill.type})`);
 
@@ -158,25 +168,21 @@ function installSkill(skillsBin: string, skill: SkillSource, projectRoot: string
         for (const dir of skillDirs) {
           const rel = path.relative(projectRoot, dir);
           const installSource = rel.startsWith('.') ? rel : `./${rel}`;
-          for (const agent of agents) {
-            execFileSync(skillsBin, ['add', installSource, '-a', agent, '-s', '*', '-y', '--full-depth'], {
-              cwd: projectRoot,
-              stdio: 'inherit',
-              timeout: 120000,
-            });
-          }
+          execFileSync(skillsBin, skillsAddArgs(installSource, agents), {
+            cwd: projectRoot,
+            stdio: 'inherit',
+            timeout: 120000,
+          });
         }
         return;
       }
     }
 
-    for (const agent of agents) {
-      execFileSync(skillsBin, ['add', skill.source, '-a', agent, '-s', '*', '-y', '--full-depth'], {
-        cwd: projectRoot,
-        stdio: 'inherit',
-        timeout: 120000,
-      });
-    }
+    execFileSync(skillsBin, skillsAddArgs(skill.source, agents), {
+      cwd: projectRoot,
+      stdio: 'inherit',
+      timeout: 120000,
+    });
   } catch (err) {
     console.error(`  Failed to install ${skill.name}`);
   }
@@ -259,23 +265,17 @@ async function installPackSkills(skillsBin: string, projectRoot: string): Promis
       continue;
     }
 
-    for (const agent of agents) {
-      for (const skillPath of skillPaths) {
-        const result = spawnSync(
-          skillsBin,
-          ['add', skillPath, '-a', agent, '-s', '*', '-y', '--full-depth'],
-          {
-            cwd: projectRoot,
-            stdio: 'inherit',
-            timeout: 120000,
-          },
+    for (const skillPath of skillPaths) {
+      const result = spawnSync(skillsBin, skillsAddArgs(skillPath, agents), {
+        cwd: projectRoot,
+        stdio: 'inherit',
+        timeout: 120000,
+      });
+      if (result.status !== 0) {
+        throw new Error(
+          `Failed to install ${skillPath} from ${pack.source} for ${agents.join(', ')} ` +
+          `(skills exited with status ${result.status})`,
         );
-        if (result.status !== 0) {
-          throw new Error(
-            `Failed to install ${skillPath} from ${pack.source} for ${agent} ` +
-            `(skills exited with status ${result.status})`,
-          );
-        }
       }
     }
   }
