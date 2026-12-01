@@ -2171,6 +2171,15 @@ export class InvokeService implements OnModuleInit {
       return { binary: process.env.EVE_AGENT_CLI_PATH, prefixArgs: [] };
     }
 
+    // The CLI child gets an allowlisted env, where the bin script cannot see
+    // EVE_AGENT_CLI_UNBUNDLED (set by `pnpm dev`): start the module graph here.
+    if (process.env.EVE_AGENT_CLI_UNBUNDLED === '1') {
+      const moduleGraph = path.resolve(process.cwd(), '..', '..', 'packages', 'eve-agent-cli', 'dist', 'index.js');
+      if (fsSync.existsSync(moduleGraph)) {
+        return { binary: process.execPath, prefixArgs: [moduleGraph] };
+      }
+    }
+
     const bundledCli = '/app/packages/eve-agent-cli/bin/eve-agent-cli.js';
     if (fsSync.existsSync(bundledCli)) {
       return { binary: bundledCli, prefixArgs: [] };
