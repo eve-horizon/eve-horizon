@@ -97,6 +97,12 @@ export function jobSchedulingQueries(db: Db) {
         JOIN projects p ON p.id = j.project_id
         WHERE (${projectId} = '' OR j.project_id = ${projectId})
           AND j.phase IN ('ready', 'active')
+          -- An active job is claimable only through a pending attempt (a rejected
+          -- review's retry); a running one is not, and would only crowd the list.
+          AND (
+            j.phase = 'ready'
+            OR EXISTS (SELECT 1 FROM job_attempts pa WHERE pa.job_id = j.id AND pa.status = 'pending')
+          )
           AND j.assignee IS NOT NULL
           AND j.execution_type = 'agent'
           AND (j.defer_until IS NULL OR j.defer_until <= NOW())

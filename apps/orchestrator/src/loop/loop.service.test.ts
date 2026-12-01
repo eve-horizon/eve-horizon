@@ -202,6 +202,17 @@ describe('evaluateAttemptInitHealth', () => {
     expect(health.reason).toContain('runtime acceptance');
   });
 
+  it("says why the attempt's runner pod was not ready when it was last seen", () => {
+    const health = evaluateAttemptInitHealth({
+      startedAt: new Date('2026-02-13T00:00:00.000Z'),
+      initTimeoutSeconds: 300,
+      now: new Date('2026-02-13T00:05:01.000Z'),
+      podWaitReason: 'not scheduled (Unschedulable: 0/3 nodes are available: 3 Insufficient cpu.)',
+    });
+    expect(health.reason).toBe('Attempt did not reach runtime acceptance within 300s of claim (301s elapsed); '
+      + 'runner pod last seen: not scheduled (Unschedulable: 0/3 nodes are available: 3 Insufficient cpu.)');
+  });
+
   it('keeps unaccepted attempts healthy inside the init window', () => {
     const now = new Date('2026-02-13T00:04:59.000Z');
     const startedAt = new Date('2026-02-13T00:00:00.000Z');

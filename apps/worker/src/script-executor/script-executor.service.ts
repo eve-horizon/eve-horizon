@@ -668,6 +668,9 @@ export class ScriptExecutorService {
       readResult: async (id) => (await runnerResultQueries(this.db).find(id))?.result as never ?? null,
       onPodCreated: (runtimeMeta) => this.jobs.updateRuntimeMeta(attemptId, runtimeMeta).then(() => undefined),
       onSubmitted: () => this.jobs.markExecutionStarted(attemptId),
+      onWaiting: (wait) => this.jobs.updateRuntimeMeta(attemptId, { pod_wait: { stage: wait.stage, reason: wait.reason, at: new Date().toISOString() } })
+        .then(() => undefined, () => undefined),
+      onStartupTiming: (timing) => this.jobs.updateRuntimeMeta(attemptId, { pod_timing: timing, pod_wait: null }).then(() => undefined),
       signal: cancellation?.signal,
     });
     if (result.gitMeta) await this.updateAttemptGitMeta(attemptId, result.gitMeta);

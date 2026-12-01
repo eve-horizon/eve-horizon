@@ -10,6 +10,8 @@ import { InvokeService } from './invoke.service.js';
  */
 const dispatch = vi.hoisted(() => ({
   submits: [] as unknown[],
+  pods: [] as Array<Record<string, unknown>>,
+  hints: {} as Record<string, unknown>,
   mode: { profile: 'legacy', podsOnly: false, required: false } as { profile: string; podsOnly: boolean; required: boolean },
 }));
 vi.mock('@eve/db', async (importOriginal) => ({
@@ -19,8 +21,9 @@ vi.mock('@eve/db', async (importOriginal) => ({
 }));
 vi.mock('./runner-dispatch.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./runner-dispatch.js')>()),
-  dispatchToRunnerPod: vi.fn(async (submit: unknown) => {
+  dispatchToRunnerPod: vi.fn(async (submit: unknown, opts: { pod: Record<string, unknown> }) => {
     dispatch.submits.push(submit);
+    dispatch.pods.push(opts.pod);
     return { attemptId: 'att-a', success: true, exitCode: 0, resultText: 'done' };
   }),
 }));
@@ -36,6 +39,8 @@ beforeEach(() => {
   process.env.DATABASE_URL = 'postgres://eve:db-password-for-test@db/eve';
   delete process.env.EVE_INTERNAL_API_KEY;
   dispatch.submits = [];
+  dispatch.pods = [];
+  dispatch.hints = {};
   requests.length = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: { body?: string }) => {
     const body = init?.body ? JSON.parse(init.body) : {};
@@ -66,7 +71,7 @@ function service(): InvokeService {
   const svc = new InvokeService(db as never);
   const inner = svc as unknown as Record<string, unknown>;
   inner.jobs = {
-    findById: vi.fn(async (id: string) => ({ id, project_id: 'proj_shop', phase: 'active', actor_user_id: 'user_alice', hints: {} })),
+    findById: vi.fn(async (id: string) => ({ id, project_id: 'proj_shop', phase: 'active', actor_user_id: 'user_alice', hints: dispatch.hints })),
     updateRuntimeMeta: vi.fn(async () => ({})),
     markExecutionStarted: vi.fn(async () => undefined),
   };
@@ -108,6 +113,20 @@ describe('agent job submit to a runner pod', () => {
     expect(resolve?.body).not.toHaveProperty('user_id');
     const mint = requests.find((r) => r.url.endsWith('/mint-job-token'));
     expect(mint?.body).toMatchObject({ job_id: 'shop-1', attempt_id: 'att-a' });
+  });
+
+  it("runs a job that names no resource class as the job class: the instance's fallback class prices it but does not size it", async () => {
+    await service().execute(invocation);
+    expect(dispatch.pods[0]).toMatchObject({ jobClass: 'job', resources: undefined });
+  });
+
+  it('sizes the pod from a resource class the job names, which makes it heavy', async () => {
+    dispatch.hints = { resource_class: 'job.c2' };
+    await service().execute(invocation);
+    expect(dispatch.pods[0]).toMatchObject({
+      jobClass: 'heavy',
+      resources: { requests: { cpu: '2', memory: '4Gi' }, limits: { cpu: '4', memory: '8Gi' } },
+    });
   });
 
   it('asks the runner to enforce its egress self-check under strict', async () => {

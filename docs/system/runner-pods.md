@@ -151,11 +151,77 @@ whatever happens; a cancelled job's pod with a 5 s grace period.
 | `EVE_K8S_RUNNER_POLL_MS` | `2000` | Result and pod poll interval. |
 | `EVE_K8S_POLL_TIMEOUT_MS` | `1800000` | How long to wait for a result. |
 | `EVE_K8S_RUNNER_RESULT_GRACE_MS` | `30000` | How long a pod may run on after its result. |
-| `EVE_K8S_POD_READY_TIMEOUT` | `60s` | How long a pod may take to become Ready. |
+| `EVE_K8S_POD_READY_TIMEOUT` | `4m` | How long a pod may take to become Ready, held 30 s under the orchestrator's init watchdog (`EVE_ORCH_ATTEMPT_INIT_TIMEOUT_SECONDS`, 300 s), so a pod that never becomes ready fails with its own reason. |
+| `EVE_K8S_POD_POLL_MS` | `250` | How often the worker reads a starting plain pod. |
+| `EVE_SANDBOX_CLAIM_POLL_MS` | `100` | How often the worker reads a claim until it is Ready. |
+| `EVE_K8S_REQUEST_TIMEOUT` | `10s` | Each Kubernetes API call's deadline on the start path. |
+| `EVE_K8S_RUNNER_HEALTH_TIMEOUT_MS` | `2000` | Each `/health` try's deadline before the submit (tries `EVE_K8S_RUNNER_RETRY_DELAY_MS`, default 250, apart). |
 | `EVE_API_APP_URL` | `http://eve-api.eve.svc.cluster.local:4701` | The API URL a runner reports to (as apps do): the API's public port, by a name that resolves from the runner namespace. Never the worker's own `EVE_API_URL`; a single-label host is qualified with the platform namespace. |
 | `EVE_RUNNER_NAMESPACE` | `eve-runners` | Where runner pods, templates and claims live. When it does not exist, dispatch fails with "The runner namespace … does not exist" and the k8s/base files to apply. |
 | `EVE_SANDBOX_CLAIM_TIMEOUT` | `10s` | How long a claim may take to be Ready before the plain-pod fallback. |
 | `EVE_RUNNER_PODS_ONLY` | unset | `true`: every project's job code in runner pods. |
+
+## Start-up: where the time goes
+
+Every attempt run in a runner pod records its start-up in
+`runtime_meta.pod_timing` once the runner has accepted the job (after
+`execution_started_at` is set, so recording costs the job nothing), and the
+receipt carries it as `startup`, a split of `orchestrator_ms`
+(`eve job diagnose` prints it):
+
+| Phase | From → to | Source |
+|---|---|---|
+| `prepare_ms` | claimed → the worker begins dispatch | worker clock vs the claim |
+| `egress_ms` | dispatch → create sent (runner egress policies, backend choice) | worker clock |
+| `create_ms` | create sent → accepted | worker clock |
+| `ready_ms` | create sent → pod (or claim) seen Ready | worker clock |
+| `schedule_ms`, `volume_ms`, `init_ms`, `start_ms`, `boot_ms` | pod created → scheduled → sandbox ready → init done → runner started → Ready | the pod's condition times (whole seconds) |
+| `pull_ms` | the runner image pull (0 when already on the node) | the pod's `Pulled` event (needs `list` on events) |
+| `health_ms`, `submit_ms` | Ready → `/health` → submit accepted | worker clock |
+
+`pod_timing` also names the backend (`pod` or `sandbox`), the runner class,
+whether a claim was a warm hit, the node, the pod's requests and any
+fallback. A warm claim has no pod phases of its own: its pod started before
+the job.
+
+While a plain pod is not ready, the worker records each new reason in
+`runtime_meta.pod_wait` (and a `runner_pod_waiting` log): not scheduled (with
+the scheduler's message, such as `Insufficient cpu`), pulling, a waiting
+container's reason, the sandbox being set up. It fails the attempt at once,
+with that reason (`runner_pod_not_ready: ... cannot start`), when the pod
+cannot start: a bad image name, an image the registry does not have or
+refuses, a config error, a failed init container, a runner that exited.
+Otherwise it waits until `EVE_K8S_POD_READY_TIMEOUT` and fails with the last
+reason. If the worker itself is lost, the orchestrator's init watchdog adds
+the last `pod_wait` reason to its `attempt_init_timeout` error.
+
+The worker talks to the Kubernetes API directly for every step on this path
+(`apps/worker/src/invoke/runner-kube.ts`): a `kubectl` process costs a few
+hundred milliseconds a call, and a start makes four to six. CRD discovery, a
+class's pool size and the runner namespace are cached and refreshed in the
+background, so no job waits on them after the worker's first. To measure an
+instance, use the start-latency bench ([job-start-latency.md](job-start-latency.md)).
+
+### Warm capacity
+
+A job starts in well under two seconds only when a warm pod of its class is
+free, and in seconds when a runner node has room and the image; a job that
+needs a new node waits for it (a minute or more on most clouds). So an
+instance that wants fast starts sets:
+
+- `runner.warm_pool.job` (and `.chat`) to the number of jobs that commonly
+  start together, then `eve system security reconcile`;
+- a runner node pool with a minimum of one node, sized to hold the warm pods
+  plus the jobs that commonly run at once at the job class's requests
+  (250m CPU, 1Gi memory and 1Gi of node disk each), and a maximum for bursts. Warm pods keep that node
+  in use, so it does not scale down while they exist;
+- the orchestrator's `ORCH_CONCURRENCY` at least the number of jobs that
+  should run at once.
+
+Warm pods pull the runner image when they start, so a node with a warm pod
+already holds it when a job lands there; after a release the pools replace
+their pods (update strategy `Recreate`) and pull the new image before jobs
+need it.
 
 ## The pod
 
@@ -250,9 +316,19 @@ Runner pods live in their own namespace, `EVE_RUNNER_NAMESPACE` (base:
 
 | Class | Who | Template | Workspace | Warm pool |
 |---|---|---|---|---|
-| `chat` | jobs labelled `chat` | `eve-runner-chat` (100m/512Mi, limits 1 CPU/2Gi) | `emptyDir` | `runner.warm_pool.chat` |
-| `job` | everything else | `eve-runner-job` (`EVE_K8S_RUNNER_*` defaults) | `emptyDir` | `runner.warm_pool.job` |
-| `heavy` | a resource class with Kubernetes sizing (job hints or manifest defaults), toolchains or app CLIs | `eve-runner-heavy` (500m/2Gi, limits 4 CPU/8Gi) | a claim of `EVE_K8S_WORKSPACE_SIZE` (default 20Gi; `volumeClaimTemplates`) | always 0 (cold) |
+| `chat` | jobs labelled `chat` | `eve-runner-chat` (100m/512Mi, limits 1 CPU/2Gi) | `emptyDir` (10Gi) | `runner.warm_pool.chat` |
+| `job` | everything else | `eve-runner-job` (`EVE_K8S_RUNNER_*`: 250m/1Gi, limits 2 CPU/4Gi) | `emptyDir` (10Gi) | `runner.warm_pool.job` |
+| `heavy` | a resource class the job's hints or the manifest's defaults name, when it has Kubernetes sizing; toolchains; app CLIs | `eve-runner-heavy` (500m/2Gi, limits 4 CPU/8Gi; a named class's own sizing for a plain pod) | `emptyDir` capped at `EVE_K8S_WORKSPACE_SIZE` (default 20Gi), or with `EVE_K8S_RUNNER_WORKSPACE=pvc` a claim of that size per attempt | always 0 (cold) |
+
+The instance's fallback resource class (`job.c1`) prices a job that names no
+class; it does not size its pod or make it heavy (an instance that tuned the
+fallback class's `k8s` sizing should set `EVE_K8S_RUNNER_*` instead). Every
+runner pod also requests `EVE_K8S_RUNNER_EPHEMERAL_STORAGE_REQUEST` (default
+1Gi) of node disk, since its workspace and volumes live there. Small requests let several
+runners share a node, so a second or third job does not wait for a scale-up;
+the limits are the ones a default job always had. No class waits on a disk:
+an `emptyDir` lives on the node, where a claim must be provisioned and
+attached first (seconds to minutes, queued per node).
 
 `hints.runner_class` may name a lighter class than the job's (chat, job,
 heavy, lightest first), never a heavier one. A class whose warm pool is

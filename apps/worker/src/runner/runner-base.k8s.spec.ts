@@ -76,6 +76,8 @@ describe('k8s/base runner namespace and worker rights', () => {
     expect(verbs('extensions.agents.x-k8s.io', 'sandboxwarmpools')).toEqual(expect.arrayContaining(['get', 'list']));
     expect(verbs('agents.x-k8s.io', 'sandboxes')).toEqual([]);
     expect(verbs('', 'pods')).toEqual(expect.arrayContaining(['create', 'get', 'delete']));
+    // Start-up timing reads a pod's events; nothing more on them.
+    expect(verbs('', 'events')).toEqual(['list']);
     const binding = manifests.find((m) => m.kind === 'RoleBinding' && m.metadata.namespace === ns) as Manifest & {
       roleRef: { kind: string; name: string };
     };

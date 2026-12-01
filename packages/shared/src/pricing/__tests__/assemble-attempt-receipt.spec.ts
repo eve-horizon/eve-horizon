@@ -5,7 +5,7 @@ import {
   DEFAULT_RATE_CARD_V1,
   DEFAULT_RATE_CARD_VERSION,
 } from '../default-rate-card.js';
-import { assembleAttemptReceiptV2, type ExecutionLogLike } from '../receipt/assemble-attempt-receipt.js';
+import { assembleAttemptReceiptV2, receiptStartup, type ExecutionLogLike } from '../receipt/assemble-attempt-receipt.js';
 
 function assemble(logs: ExecutionLogLike[]) {
   const now = new Date('2026-09-15T00:00:00.000Z');
@@ -124,5 +124,32 @@ describe('assembleAttemptReceiptV2 auth block', () => {
   it('leaves auth null when no selection event was logged', () => {
     expect(assemble([]).auth).toBeNull();
     expect(assemble([{ type: 'system', content: { kind: 'init' } }]).auth).toBeNull();
+  });
+});
+
+describe('runner pod start-up in the receipt', () => {
+  const claimedAt = new Date('2026-11-30T12:00:00.000Z');
+
+  it("splits orchestrator_ms from the attempt's pod timing, with the preparation before dispatch", () => {
+    const startup = receiptStartup({
+      backend: 'pod',
+      pod_timing: {
+        backend: 'sandbox', runner_class: 'job', warm: true, node: 'node-a',
+        at: { dispatch: '2026-11-30T12:00:00.420Z' },
+        ms: { egress: 30, create: 12, ready: 140, schedule: null, pull: 0, health: 4, submit: 9, total: 190 },
+      },
+    }, claimedAt);
+    expect(startup).toEqual({
+      backend: 'sandbox', runner_class: 'job', warm: true, node: 'node-a',
+      prepare_ms: 420, egress_ms: 30, create_ms: 12, ready_ms: 140,
+      schedule_ms: null, volume_ms: null, init_ms: null, pull_ms: 0, start_ms: null, boot_ms: null,
+      health_ms: 4, submit_ms: 9,
+    });
+  });
+
+  it('is null for an attempt that recorded none (inline runs, older workers)', () => {
+    expect(receiptStartup({ runtime: 'k8s', backend: 'pod' }, claimedAt)).toBeNull();
+    expect(receiptStartup(null, claimedAt)).toBeNull();
+    expect(assemble([]).startup).toBeNull();
   });
 });

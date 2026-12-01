@@ -1340,6 +1340,19 @@ export class InvokeService implements OnModuleInit {
         await this.logLifecycleEvent(attemptId, 'runner', 'log', { kind: 'runner_pod_created', ...runtimeMeta });
       },
       onSubmitted: () => this.jobs.markExecutionStarted(attemptId),
+      onWaiting: async (wait) => {
+        await this.jobs.updateRuntimeMeta(attemptId, { pod_wait: { stage: wait.stage, reason: wait.reason, at: new Date().toISOString() } })
+          .catch(() => undefined);
+        await this.logLifecycleEvent(attemptId, 'runner', 'log', { kind: 'runner_pod_waiting', stage: wait.stage, reason: wait.reason });
+      },
+      onStartupTiming: async (timing) => {
+        await this.jobs.updateRuntimeMeta(attemptId, { pod_timing: timing, pod_wait: null });
+        await this.logLifecycleEvent(attemptId, 'runner', 'log', {
+          kind: 'runner_pod_ready', backend: timing.backend, runner_class: timing.runner_class, warm: timing.warm, node: timing.node,
+          ready_ms: timing.ms.ready, at: timing.at.ready_seen,
+        });
+        await this.logLifecycleEvent(attemptId, 'runner', 'log', { kind: 'runner_submitted', total_ms: timing.ms.total, ms: timing.ms, at: timing.at.submitted });
+      },
       signal: cancellation.signal,
     });
     await this.recordRunnerOutcome(effectiveInvocation, outcome);
@@ -1646,11 +1659,15 @@ export class InvokeService implements OnModuleInit {
           throw new Error('file:// repo URLs are not supported in k8s runtime');
         }
 
-        // Phase 5: Resolve resource class and apply k8s sizing (best-effort; falls back to env vars).
+        // A resource class the job's hints or the manifest name sizes its pod (and makes it
+        // heavy); the instance's fallback class is for billing only, so a job that names none
+        // runs as the job class, eligible for its warm pool (best-effort; falls back to env vars).
         let runnerResources: { requests?: { cpu?: string; memory?: string }; limits?: { cpu?: string; memory?: string } } | undefined;
         try {
           const resolved = await this.resolveResourceClassForJob(effectiveInvocation);
-          const k8s = (resolved.spec as any)?.k8s as { cpu_request?: string; cpu_limit?: string; mem_request?: string; mem_limit?: string } | undefined;
+          const k8s = resolved.explicit
+            ? (resolved.spec as any)?.k8s as { cpu_request?: string; cpu_limit?: string; mem_request?: string; mem_limit?: string } | undefined
+            : undefined;
           if (k8s?.cpu_request || k8s?.mem_request || k8s?.cpu_limit || k8s?.mem_limit) {
             runnerResources = {
               requests: {
@@ -2105,7 +2122,12 @@ export class InvokeService implements OnModuleInit {
     }
   }
 
-  private async resolveResourceClassForJob(invocation: HarnessInvocation): Promise<{ name: string | null; spec: unknown | null }> {
+  /**
+   * The job's resource class: the one its hints or its manifest's defaults
+   * name (`explicit`), else the instance fallback (`job.c1`), which prices
+   * the job but does not size its pod.
+   */
+  private async resolveResourceClassForJob(invocation: HarnessInvocation): Promise<{ name: string | null; spec: unknown | null; explicit: boolean }> {
     const [job, manifestDefaults, setting] = await Promise.all([
       this.jobs.findById(invocation.jobId),
       this.getManifestDefaults(invocation.projectId),
@@ -2113,13 +2135,14 @@ export class InvokeService implements OnModuleInit {
     ]);
 
     const resourceClasses = parseResourceClassesV1(setting?.value) ?? DEFAULT_RESOURCE_CLASSES_V1;
-    const name = resolveResourceClassName({
+    const named = resolveResourceClassName({
       job_hints: (job?.hints ?? null) as Record<string, unknown> | null,
       manifest_defaults: manifestDefaults,
-      fallback: DEFAULT_RESOURCE_CLASS_NAME,
+      fallback: null,
     });
+    const name = named ?? DEFAULT_RESOURCE_CLASS_NAME;
     const spec = getResourceClassSpec(resourceClasses, name);
-    return { name, spec };
+    return { name, spec, explicit: named !== null };
   }
 
   private async resolveBudgetEnforcementConfig(invocation: HarnessInvocation): Promise<{

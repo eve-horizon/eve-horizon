@@ -3,6 +3,8 @@ import { PassThrough } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunnerTemplatesService } from './runner-templates.service.js';
+import { setRunnerKube } from '../invoke/runner-kube.js';
+import { FakeRunnerKube } from '../invoke/__tests__/fake-runner-kube.js';
 
 /**
  * The worker renders the runner SandboxTemplates and SandboxWarmPools from
@@ -46,15 +48,21 @@ function service() {
   return new RunnerTemplatesService(db as never);
 }
 
+/** Discovery goes to the API (runner-kube.ts); the templates themselves are applied with kubectl. */
+class DiscoveryKube extends FakeRunnerKube {
+  override async groupVersionServed() { return k.crds; }
+}
+
 beforeEach(() => {
   k.crds = true; k.applied = []; k.calls = [];
+  setRunnerKube(new DiscoveryKube());
   vi.stubEnv('EVE_RUNNER_IMAGE', 'eve-horizon/worker:0.1.327');
   vi.stubEnv('EVE_RUNNER_NAMESPACE', 'eve-runners');
   vi.stubEnv('EVE_INTERNAL_CORE_KEY', 'core-key-for-test');
   vi.stubEnv('EVE_INTERNAL_API_KEY', '');
   vi.stubEnv('EVE_RUNNER_POOL_KEY', '');
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { vi.unstubAllEnvs(); setRunnerKube(null); });
 
 describe('runner template reconcile', () => {
   it('applies a template and a warm pool per class from the runner image and the instance settings', async () => {
@@ -71,11 +79,17 @@ describe('runner template reconcile', () => {
     expect(k.applied.find((o) => o.kind === 'SandboxWarmPool' && o.metadata.name === 'eve-runner-chat')!.spec.replicas).toBe(3);
   });
 
-  it("sizes the heavy class's workspace claim from EVE_K8S_WORKSPACE_SIZE", async () => {
+  it("caps the heavy class's emptyDir workspace at EVE_K8S_WORKSPACE_SIZE, and gives it a claim only with EVE_K8S_RUNNER_WORKSPACE=pvc", async () => {
     vi.stubEnv('EVE_K8S_WORKSPACE_SIZE', '5Gi');
     await service().reconcile();
-    const heavy = k.applied.find((o) => o.kind === 'SandboxTemplate' && o.metadata.name === 'eve-runner-heavy')!;
-    expect(heavy.spec.volumeClaimTemplates[0].spec.resources.requests.storage).toBe('5Gi');
+    const heavy = () => k.applied.filter((o) => o.kind === 'SandboxTemplate' && o.metadata.name === 'eve-runner-heavy').at(-1)!;
+    expect(heavy().spec.volumeClaimTemplates).toBeUndefined();
+    expect(heavy().spec.podTemplate.spec.volumes).toContainEqual({ name: 'workspace', emptyDir: { sizeLimit: '5Gi' } });
+
+    vi.stubEnv('EVE_K8S_RUNNER_WORKSPACE', 'pvc');
+    await service().reconcile();
+    expect(heavy().spec.volumeClaimTemplates[0].spec.resources.requests.storage).toBe('5Gi');
+    expect(heavy().spec.podTemplate.spec.volumes.map((v: { name: string }) => v.name)).not.toContain('workspace');
   });
 
   it("puts only the hash of the worker's pool key in every template, which changes when the key does", async () => {
