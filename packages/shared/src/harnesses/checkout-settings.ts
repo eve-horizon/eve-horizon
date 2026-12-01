@@ -25,7 +25,7 @@
  * `strict` the harness proxy keeps those settings away from the harness,
  * without editing a checkout file (an agent may commit them):
  *
- * - **Claude Code** (and the cc-mirror wrappers, which pass flags through)
+ * - **Claude Code** (claude, and mclaude and zai, which run it)
  *   gets a cleaned copy of the project and local settings through
  *   `--settings`, with `--setting-sources user`, so the originals are not
  *   read; Eve's copy of the config directory is cleaned in place.

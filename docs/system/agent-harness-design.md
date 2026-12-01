@@ -10,7 +10,7 @@
 ## Goals
 
 - Standardize how every agent harness is invoked (initial vs follow-up).
-- Default to **mclaude** (via cc-mirror) as the primary harness.
+- Default to **mclaude** (Claude Code) as the primary harness.
 - Support alternate harnesses (e.g., **zai**, **codex**, **code**, **gemini**) via per-job selection.
 - Ensure Skill Packs + AGENTS.md are injected consistently.
 - Enforce a single-repo workspace model.
@@ -18,7 +18,7 @@
 ## Terminology
 
 - **Job**: Eve Horizon's user-facing work unit (HITL, persistence, lifecycle)
-- **Task**: cc-mirror's sub-agent coordination unit (Task* tools within a job execution)
+- **Task**: Claude Code's sub-agent coordination unit (Task* tools within a job execution)
 
 ## Core Entities
 

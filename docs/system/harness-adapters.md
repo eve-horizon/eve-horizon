@@ -26,8 +26,8 @@ the worker both consume the shared modules.
 | Harness | Binary | Aliases | Notes |
 |---------|--------|---------|-------|
 | `claude` | `claude` | - | Claude Code CLI (direct) |
-| `mclaude` | `mclaude` | - | cc-mirror Claude variant |
-| `zai` | `zai` | - | cc-mirror Z.ai variant |
+| `mclaude` | `claude` | - | Claude Code, skipping permission prompts by default |
+| `zai` | `claude` | - | Claude Code against Z.ai's Anthropic-compatible endpoint (GLM models) |
 | `gemini` | `gemini` | - | Google Gemini CLI |
 | `code` | `code` | `coder` | Every Code CLI. Use the `coder` alias on host to avoid clashes with VS Code's `code` binary |
 | `codex` | `codex` | - | OpenAI Codex CLI |
@@ -67,9 +67,9 @@ If the harness CLI is not provided by the base image, add it explicitly:
   - If the CLI needs runtime configuration (tokens, profiles, variants), add it here.
   - Never install at startup: bake the CLI into the image. The entrypoint
     holds every worker secret, so it fetches no code over the network.
-    Example: the `mclaude`/`zai` `cc-mirror` variants are built into the worker
-    image (a failed build fails the image); the entrypoint only reports one
-    that is missing, and that harness is then unavailable.
+    Example: Claude Code (`claude`, which claude, mclaude and zai run) is
+    built into the worker image; the entrypoint only reports it missing, and
+    those harnesses are then unavailable.
 
 **PATH assumptions**
 - The runtime images set `PATH=/root/.local/bin:$PATH`.

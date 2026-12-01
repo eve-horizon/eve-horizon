@@ -77,7 +77,7 @@ Eve Horizon is a **job-first platform for running AI-powered skills against Git 
 │                                                                         │
 │                                            ┌─────────────────┐         │
 │                                            │    HARNESS      │         │
-│                                            │  (cc-mirror)    │         │
+│                                            │  (Claude Code)  │         │
 │                                            │                 │         │
 │                                            │ • mclaude       │         │
 │                                            │ • zai           │         │

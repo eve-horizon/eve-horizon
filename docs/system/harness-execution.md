@@ -270,16 +270,23 @@ Expected success includes:
 
 ### Zai Harness
 
-Requires `Z_AI_API_KEY` environment variable. The worker adapter maps this to `ANTHROPIC_API_KEY` when spawning the zai process (cc-mirror reads `ANTHROPIC_API_KEY` at runtime).
+Requires `Z_AI_API_KEY` (or `ZAI_API_KEY`). zai runs the one Claude Code
+install (`claude`) against Z.ai's Anthropic-compatible endpoint, as Z.ai's
+Claude Code guide sets it up:
 
-`ANTHROPIC_BASE_URL` precedence for zai adapter:
-1. `ANTHROPIC_BASE_URL` (if explicitly set by routing/policy)
-2. `Z_AI_BASE_URL` (fallback)
+- `ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic` (`ZAI_ANTHROPIC_BASE_URL`
+  overrides it; the project's `ANTHROPIC_BASE_URL` and `Z_AI_BASE_URL` are not
+  read);
+- `ANTHROPIC_AUTH_TOKEN` set to the Z.ai key (sent as a bearer token);
+- `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` set to GLM models
+  (`ZAI_CLAUDE_CODE_MODELS` in `packages/shared/src/harnesses/adapters/zai.ts`),
+  with the context window and request timeout Z.ai recommends;
+- a per-job `CLAUDE_CONFIG_DIR` outside the checkout, as for claude, with no
+  Claude credentials in it.
 
-**Important**: The Docker image creates the zai cc-mirror variant with a placeholder API key, then strips `ANTHROPIC_API_KEY` from settings.json. This is necessary because:
-1. cc-mirror requires an API key to create the variant
-2. The cc-mirror wrapper script unconditionally exports settings.json env vars, which would overwrite runtime values
-3. By stripping the key from settings.json, the runtime `ANTHROPIC_API_KEY` (mapped from `Z_AI_API_KEY`) takes precedence
+The worker removes every Anthropic credential (`ANTHROPIC_API_KEY`,
+`CLAUDE_CODE_OAUTH_TOKEN`) from the final env, so none is sent to Z.ai.
+WebSearch and WebFetch are disallowed (Z.ai serves neither).
 
 ### Gemini Harness
 
@@ -499,7 +506,7 @@ base config directory.
 
 | Property | Value |
 |----------|-------|
-| Binary | `mclaude` (cc-mirror variant) |
+| Binary | `claude` (mclaude is claude that skips permission prompts by default) |
 | Config Dir | `<harness config root>/mclaude` or `$CLAUDE_CONFIG_DIR` |
 | Auth | OAuth credentials file + env vars |
 | Model | `$CLAUDE_MODEL` or `sonnet`; Opus 4.7 forms (`opus4.7`, `opus-4-7`, `claude-opus-4-7`) are normalized to Claude Code's `opus` alias |
@@ -507,9 +514,9 @@ base config directory.
 
 **CLI Args:**
 ```
-mclaude --print --verbose --output-format stream-json \
+claude --print --verbose --output-format stream-json \
   --model opus \
-  --permission-mode default \
+  --dangerously-skip-permissions \
   "<prompt>"
 ```
 
@@ -535,16 +542,16 @@ claude --print --verbose --output-format stream-json \
 
 | Property | Value |
 |----------|-------|
-| Binary | `zai` (cc-mirror variant) |
-| Config Dir | `<harness config root>/zai` or `$CLAUDE_CONFIG_DIR` |
-| Auth | `Z_AI_API_KEY` required |
-| Model | `$ZAI_MODEL` or `$CLAUDE_MODEL` |
+| Binary | `claude`, with Z.ai's endpoint and GLM models in its env |
+| Config Dir | per-job runtime dir, seeded from `<harness config root>/zai` |
+| Auth | `Z_AI_API_KEY` required (as `ANTHROPIC_AUTH_TOKEN`) |
+| Model | `--model`, `$ZAI_MODEL`, or the GLM model Claude Code's tier maps to |
 
 **CLI Args:**
 ```
-zai --print --verbose --output-format stream-json \
+claude --print --verbose --output-format stream-json \
   --model <model> \
-  --permission-mode default \
+  --dangerously-skip-permissions --disallowedTools WebSearch,WebFetch \
   "<prompt>"
 ```
 
@@ -702,11 +709,9 @@ All harness output is logged to the `execution_logs` table:
 The worker container entrypoint (`docker/worker/entrypoint.sh`) runs before the worker process:
 
 1. **Create workspace directory** with proper permissions
-2. **Report missing cc-mirror variants** (mclaude, zai). The worker image
-   builds both in, and a failed variant build fails the image build (an image
-   built without cc-mirror gets a `mclaude` shim that runs `claude`). The
-   entrypoint installs nothing: a variant missing from a custom image is
-   logged, and that harness is unavailable.
+2. **Report a missing Claude Code** (`claude`, which claude, mclaude and zai
+   run). The entrypoint installs nothing: an image built without it is
+   logged, and those harnesses are unavailable.
 3. **Report Claude auth availability** from env/file fallback (job credentials are materialized per attempt)
 4. **Write Codex credentials** to harness config dir (local dev only)
 5. **Set environment aliases** (Z_AI_API_KEY from ZAI_API_KEY)

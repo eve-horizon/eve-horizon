@@ -10,6 +10,7 @@ import {
   prepareClaudeRuntimeConfig,
   redactAuthDecision,
   scrubClaudeAuthEnv,
+  scrubAnthropicCredentials,
   selectClaudeAuth,
 } from '../claude-auth.js';
 
@@ -271,5 +272,19 @@ describe('Claude runtime config materialization', () => {
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
     }
+  });
+});
+
+describe('scrubAnthropicCredentials', () => {
+  it('removes every Anthropic credential and keeps the rest (zai)', () => {
+    const env: Record<string, string | undefined> = {
+      ANTHROPIC_API_KEY: 'sk-ant-api',
+      CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x',
+      CLAUDE_OAUTH_EXPIRES_AT: '1',
+      ANTHROPIC_AUTH_TOKEN: 'zai-key',
+      GITHUB_TOKEN: 'gh',
+    };
+    expect(scrubAnthropicCredentials(env)).toEqual(['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_OAUTH_EXPIRES_AT']);
+    expect(env).toEqual({ ANTHROPIC_AUTH_TOKEN: 'zai-key', GITHUB_TOKEN: 'gh' });
   });
 });

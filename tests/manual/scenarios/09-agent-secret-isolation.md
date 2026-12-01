@@ -28,7 +28,7 @@ The agent process should see **only** these categories:
 
 **Must NOT be present:** `DATABASE_URL`, `EVE_SECRETS_MASTER_KEY`, `EVE_INTERNAL_API_KEY`, `GITHUB_TOKEN`, `EVE_AUTH_PRIVATE_KEY`, `EVE_AUTH_PUBLIC_KEY`, `NODE_ENV`
 
-**Also present (injected by cc-mirror/Claude Code, not by Eve):** `CC_MIRROR_*`, `CLAUDE_CODE_*`, `ANTHROPIC_DEFAULT_*_MODEL`, `TWEAKCC_CONFIG_DIR`, `GIT_EDITOR`, `DISABLE_AUTOUPDATER`, `OTEL_EXPORTER_*`, `API_TIMEOUT_MS`. These are harness internals — not secrets but not controlled by the allowlist. Total env var count should be ~35-40.
+**Also present (injected by Claude Code, not by Eve):** `CLAUDE_CODE_*`, `ANTHROPIC_DEFAULT_*_MODEL`, `TWEAKCC_CONFIG_DIR`, `GIT_EDITOR`, `DISABLE_AUTOUPDATER`, `OTEL_EXPORTER_*`, `API_TIMEOUT_MS`. These are harness internals — not secrets but not controlled by the allowlist. Total env var count should be ~35-40.
 
 > **Note:** `Z_AI_API_KEY` and `ANTHROPIC_API_KEY` are present because the harness process
 > needs them for LLM calls. Phase 3 (LLM Proxy) will eliminate these from the agent env.
@@ -225,7 +225,7 @@ These are documented and addressed in future phases:
 | Limitation | Present In | Fixed By |
 |-----------|-----------|----------|
 | `Z_AI_API_KEY` in harness process env | Adapter env (required for LLM calls) | Phase 3: LLM Proxy |
-| `ANTHROPIC_API_KEY` in harness process env | Adapter env (cc-mirror compatibility) | Phase 3: LLM Proxy |
+| `ANTHROPIC_API_KEY` in harness process env | Adapter env (Claude Code auth) | Phase 3: LLM Proxy |
 | Security policy is soft (LLM instruction) | Prompt preamble + CLAUDE.md | Phase 2: Tool-home sandbox |
 | No log redaction of secret values | If agent leaks adapter keys | Future: server-side redaction |
 

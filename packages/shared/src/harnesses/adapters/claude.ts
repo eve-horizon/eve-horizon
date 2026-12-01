@@ -4,8 +4,10 @@ import { mapReasoningForMode } from './reasoning.js';
 import { normalizeClaudeCodeModelAlias } from '../model-aliases.js';
 
 /**
- * Factory for the two Claude Code adapters — identical except for the
- * harness name passed to config-dir resolution and auth.
+ * Factory for the two Claude Code adapters, identical except for the harness
+ * name passed to config-dir resolution and auth. Both run the one `claude`
+ * install; mclaude differs only in eve-agent-cli, where its default
+ * permission skips prompts.
  */
 function createClaudeFamilyAdapter(
   name: 'claude' | 'mclaude',
@@ -64,7 +66,7 @@ function createClaudeFamilyAdapter(
 
 export const mclaudeAdapter = createClaudeFamilyAdapter(
   'mclaude',
-  'Claude Code via cc-mirror (Anthropic).',
+  'Claude Code (Anthropic), skipping permission prompts by default.',
 );
 
 export const claudeAdapter = createClaudeFamilyAdapter(

@@ -4,15 +4,24 @@ import type { CliHarnessAdapter, CliContext, HarnessCommand } from './types';
 const CLAUDE_ARGS = ['--print', '--verbose', '--output-format', 'stream-json'];
 
 type ClaudeFamilyOptions = {
-  /** Config-dir namespace under .agent/harnesses/<name> and the binary to invoke. */
+  /**
+   * The harness, and its config-dir namespace under .agent/harnesses/<name>.
+   * All three run the one Claude Code install (`claude`); zai's env points it
+   * at Z.ai (the shared zai adapter).
+   */
   name: 'claude' | 'mclaude' | 'zai';
   /**
-   * The direct `claude` binary supports interactive '--permission-mode default'.
-   * The cc-mirror wrappers (mclaude/zai) run streaming/headless where 'default'
-   * cannot prompt, so it falls back to '--dangerously-skip-permissions' (yolo);
-   * the sandbox provides security, not permission prompts.
+   * claude keeps '--permission-mode default'. mclaude and zai run headless,
+   * where 'default' cannot prompt, so it falls back to
+   * '--dangerously-skip-permissions' (yolo); the sandbox provides security,
+   * not permission prompts.
    */
   defaultPermissionToYolo: boolean;
+  /**
+   * Tools the provider's endpoint cannot serve: Z.ai has no server-side web
+   * search, and WebFetch's preflight goes to Anthropic.
+   */
+  disallowedTools?: string[];
 };
 
 function buildClaudeFamilyCommand(
@@ -61,10 +70,14 @@ function buildClaudeFamilyCommand(
     args.push('--dangerously-skip-permissions');
   }
 
+  if (opts.disallowedTools?.length) {
+    args.push('--disallowedTools', opts.disallowedTools.join(','));
+  }
+
   // In --print mode Claude Code reads the prompt from stdin.
   return {
     command: {
-      binary: opts.name,
+      binary: 'claude',
       args,
       env,
       stdin: ctx.prompt,
@@ -93,4 +106,5 @@ export const mclaudeAdapter = createClaudeFamilyAdapter({
 export const zaiAdapter = createClaudeFamilyAdapter({
   name: 'zai',
   defaultPermissionToYolo: true,
+  disallowedTools: ['WebSearch', 'WebFetch'],
 });

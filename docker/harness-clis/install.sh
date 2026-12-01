@@ -72,6 +72,5 @@ done <<'EOF'
 @google/gemini-cli gemini INSTALL_GEMINI
 @just-every/code coder INSTALL_CODE
 @mariozechner/pi-coding-agent pi INSTALL_PI
-cc-mirror cc-mirror INSTALL_MIRROR
 skills skills,add-skill INSTALL_SKILLS
 EOF

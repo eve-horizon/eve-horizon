@@ -128,6 +128,7 @@ import {
   createJobUserHome,
   selectClaudeAuth,
   scrubClaudeAuthEnv,
+  scrubAnthropicCredentials,
   prepareClaudeRuntimeConfig,
   materializeClaudeCredentials,
   redactAuthDecision,
@@ -1625,6 +1626,14 @@ export class InvokeService implements OnModuleInit {
         };
       },
       resolveCodeAuth: (options) => this.resolveCodeAuth(invocationWithOptions, harnessName, resolvedSecrets, { ...options, jobUserHome, repoPath }),
+      prepareClaudeConfigDir: async (options) => (await prepareClaudeRuntimeConfig(
+        repoPath,
+        options.configDir,
+        jobUserHome,
+        invocationWithOptions.attemptId,
+        options.harness,
+        options.variant ?? invocationWithOptions.variant,
+      )).configDir,
     };
 
     // baseEnv is a read context for adapter resolution.
@@ -1743,6 +1752,10 @@ export class InvokeService implements OnModuleInit {
         }),
     });
     Object.assign(adapterEnv, envOverrideResult.env);
+    if (harnessName === 'zai') {
+      // Claude Code pointed at Z.ai: no Anthropic credential reaches it.
+      scrubAnthropicCredentials(adapterEnv);
+    }
     if (isClaudeHarness) {
       const { scrubbedKeys } = scrubClaudeAuthEnv(adapterEnv, claudeAuthDecision);
       await this.logClaudeAuthSelected(

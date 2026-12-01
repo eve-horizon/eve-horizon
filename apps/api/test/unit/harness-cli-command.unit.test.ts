@@ -42,7 +42,7 @@ describe('harness CLI command construction', () => {
     expect(command.env.MAX_THINKING_TOKENS).toBe('32000');
   });
 
-  it('normalizes Opus aliases for cc-mirror Claude but not Z.ai', () => {
+  it('runs mclaude and zai on the one claude install; normalizes Opus aliases for mclaude but not Z.ai', () => {
     const mclaude = mclaudeAdapter.buildCommand({
       harness: 'mclaude',
       prompt: 'hello',
@@ -65,5 +65,15 @@ describe('harness CLI command construction', () => {
     expect(mclaude.command.args).not.toContain('opus');
     expect(mclaude.command.env.MAX_THINKING_TOKENS).toBe('16000');
     expect(zai.command.args).toContain('claude-opus-4-7');
+    expect(mclaude.command.binary).toBe('claude');
+    expect(zai.command.binary).toBe('claude');
+    // Z.ai serves neither Anthropic's web search nor WebFetch's preflight.
+    expect(zai.command.args.join(' ')).toContain('--disallowedTools WebSearch,WebFetch');
+    expect(mclaude.command.args).not.toContain('--disallowedTools');
+    // mclaude and zai skip permission prompts by default; claude asks.
+    for (const adapter of [mclaudeAdapter, zaiAdapter]) {
+      const { command } = adapter.buildCommand({ harness: adapter.name, prompt: 'x', permission: 'default', workspace: '/workspace', env: { ...envBase } });
+      expect(command.args).toContain('--dangerously-skip-permissions');
+    }
   });
 });

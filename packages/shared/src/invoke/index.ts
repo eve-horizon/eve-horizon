@@ -127,6 +127,8 @@ export {
   classifyClaudeToken,
   selectClaudeAuth,
   scrubClaudeAuthEnv,
+  ANTHROPIC_CREDENTIAL_ENV_KEYS,
+  scrubAnthropicCredentials,
   prepareClaudeRuntimeConfig,
   materializeClaudeCredentials,
   redactAuthDecision,

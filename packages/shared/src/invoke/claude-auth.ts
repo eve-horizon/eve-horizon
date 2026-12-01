@@ -180,12 +180,29 @@ export function scrubClaudeAuthEnv(
   };
 }
 
+/**
+ * Anthropic credentials, removed from the final env of a Claude Code harness
+ * that talks to another provider (zai), so none is sent to that endpoint.
+ */
+export const ANTHROPIC_CREDENTIAL_ENV_KEYS = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_OAUTH_EXPIRES_AT'] as const;
+
+export function scrubAnthropicCredentials(env: Record<string, string | undefined>): string[] {
+  const scrubbed: string[] = [];
+  for (const key of ANTHROPIC_CREDENTIAL_ENV_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(env, key)) {
+      delete env[key];
+      scrubbed.push(key);
+    }
+  }
+  return scrubbed;
+}
+
 export async function prepareClaudeRuntimeConfig(
   repoPath: string,
   sourceConfigDir: string,
   jobUserHome: string,
   attemptId: string,
-  harness: 'claude' | 'mclaude',
+  harness: 'claude' | 'mclaude' | 'zai',
   variant?: string,
 ): Promise<ClaudeRuntimeConfig> {
   const configDir = path.join(

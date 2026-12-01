@@ -12,7 +12,7 @@ Eve Horizon is **CLI-first**: humans and AI agents use the CLI as the primary in
 
 Related docs: [api-philosophy.md](./api-philosophy.md), [openapi.md](./openapi.md), [packages/cli/README.md](../../packages/cli/README.md).
 
-**Terminology note**: "Job" is Eve Horizon's user-facing work unit. "Task" refers to cc-mirror's sub-agent coordination unit (Task* tools). A job may spawn multiple tasks for sub-agent work.
+**Terminology note**: "Job" is Eve Horizon's user-facing work unit. "Task" refers to Claude Code's sub-agent coordination unit (Task* tools). A job may spawn multiple tasks for sub-agent work.
 
 ## Current (Implemented)
 
@@ -56,7 +56,7 @@ The system is job-first with a single repo per project, an event spine, manifest
 - No syncing or copying; harness reads skills from workspace at runtime
 
 7) Worker Service (Default + Optional Variants)
-- Runs selected harness (mclaude or zai via cc-mirror)
+- Runs selected harness (claude, mclaude, zai, codex, gemini, code, pi)
 - Executes script and action jobs (build/release/deploy/run/notify)
 - Includes core CLIs (git, gh, aws, supabase)
 - Applies sandbox and approval policies

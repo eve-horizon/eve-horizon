@@ -184,8 +184,6 @@ digest, and the gate does not cover them:
 - **Rust** (`rustup` with `--default-toolchain stable`), the JDK and system
   packages from apt repositories (signed by their keys, not pinned to
   versions).
-- **The cc-mirror variants' Claude Code**, which `cc-mirror quick` installs
-  at the locked version but outside the lock, so without its integrity hash.
 
 ## npm packages — the version comes from the tag
 

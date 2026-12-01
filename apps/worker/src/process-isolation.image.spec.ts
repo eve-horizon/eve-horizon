@@ -85,13 +85,13 @@ describe('worker entrypoint', () => {
     if (process.platform === 'linux') expect(out).toMatch(/PASS: .*runner loader settings kept/);
   });
 
-  it('installs nothing at start: a missing harness variant is only reported', () => {
+  it('installs nothing at start: a missing Claude Code is only reported', () => {
     // The entrypoint holds every worker secret, so it never fetches code over
-    // the network; variants are built into the image (a failed build fails it).
+    // the network; harness CLIs are built into the image.
     expect(entrypoint).not.toMatch(/cc-mirror quick|npx --yes cc-mirror|install_missing_variants_in_background/);
-    const start = entrypoint.indexOf('report_missing_variants() {');
+    const start = entrypoint.indexOf('report_missing_claude() {');
     expect(start).toBeGreaterThan(-1);
-    expect(entrypoint.indexOf('\nreport_missing_variants\n')).toBeGreaterThan(start);
+    expect(entrypoint.indexOf('\nreport_missing_claude\n')).toBeGreaterThan(start);
   });
 
   it('starts the orphan reaper without secrets and tells it the service PID', () => {
