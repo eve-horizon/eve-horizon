@@ -101,7 +101,7 @@ the checkout. To keep it that way:
 3. **Never install skills in `.eve/hooks/on-clone.sh` or in a job.**
    `eve skills install` is the developer command: it re-resolves every
    source, fetches remote ones and installs each through the `skills` CLI. In
-   a sandboxed runner that adds over a minute to every job before the agent
+   a sandboxed runner that adds 15 seconds or more to every job before the agent
    starts.
 4. **Keep `skills.txt` for developers.** Remote `skills.txt` sources (such as
    `eve-horizon/eve-skillpacks`) never reach jobs; local ones reach jobs only

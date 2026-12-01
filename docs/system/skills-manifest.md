@@ -59,7 +59,7 @@ the fast path.
 Worker and agent-runtime materialize skills before `.eve/hooks/on-clone.sh`
 runs, so the hook can assume runtime skills are already available. It should
 not install skills: `eve skills install` in a hook re-fetches and reinstalls
-everything in every job (over a minute in a sandboxed runner). See "Fast job
+everything in every job (15 seconds or more in a sandboxed runner). See "Fast job
 starts" in `skills.md`.
 
 ### Smoke Test (Lightweight)
