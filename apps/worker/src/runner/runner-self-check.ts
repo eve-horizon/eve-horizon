@@ -38,18 +38,22 @@ export function egressSelfCheck(opts: {
   kubernetesHost?: string;
   /**
    * Waits before each retry of the write. A just-claimed warm pod can lose
-   * its way to the API for a moment (its project's egress rules taking
-   * effect, a DNS or proxy blip): three retries over about 3.5 s ride that
-   * out, where one retry after 1 s did not always.
+   * its way to the API for a moment: three retries ride that out, where one
+   * retry after 1 s did not always. Each try is capped by `tryTimeoutMs`, so
+   * the whole write takes at most about 4 x 5 s + 3.5 s.
    */
   retryDelaysMs?: readonly number[];
+  tryTimeoutMs?: number;
 } = {}): RunnerSelfCheck {
   const probe = opts.probe ?? tcpReachable;
   const retryDelaysMs = opts.retryDelaysMs ?? [500, 1000, 2000];
+  const tryTimeoutMs = opts.tryTimeoutMs ?? 5000;
   const record = async (client: Pick<RunnerApiClient, 'updateRuntimeMeta'>, report: Record<string, unknown>) => {
+    const started = Date.now();
     for (let attempt = 0; ; attempt++) {
+      const tryStarted = Date.now();
       try {
-        await client.updateRuntimeMeta({ self_check: report });
+        await client.updateRuntimeMeta({ self_check: report }, { timeoutMs: tryTimeoutMs });
         return;
       } catch (err) {
         // A refusal (4xx) is final, a 409 on the first write included: something
@@ -59,8 +63,11 @@ export function egressSelfCheck(opts: {
           if (attempt > 0 && err.status === 409) return;
           throw err;
         }
-        if (attempt >= retryDelaysMs.length) throw err;
-        console.warn(`[runner] Recording the self-check failed (${err instanceof Error ? err.message : String(err)}); retry ${attempt + 1} of ${retryDelaysMs.length}`);
+        const failure = `${describeFailure(err)} after ${Date.now() - tryStarted} ms`;
+        if (attempt >= retryDelaysMs.length) {
+          throw new Error(`${failure}; ${attempt + 1} tries over ${Date.now() - started} ms`);
+        }
+        console.warn(`[runner] Recording the self-check failed (${failure}); retry ${attempt + 1} of ${retryDelaysMs.length}`);
         await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
       }
     }
@@ -98,4 +105,16 @@ export function egressSelfCheck(opts: {
       error: `egress policy not enforced: this runner pod can reach ${reachable}. The job did not run.`,
     };
   };
+}
+
+/**
+ * An error and its cause: fetch rejects with a bare "fetch failed" and keeps
+ * the reason (ENOTFOUND, ECONNREFUSED, ECONNRESET, a connect timeout) in
+ * `cause`, which is what tells a DNS, endpoint or network blip apart.
+ */
+export function describeFailure(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const cause = (err as { cause?: { code?: unknown; message?: unknown } }).cause;
+  const detail = cause?.code ?? cause?.message;
+  return detail ? `${err.message}: ${String(detail)}` : err.message;
 }
