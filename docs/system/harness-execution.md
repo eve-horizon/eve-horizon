@@ -424,7 +424,7 @@ see [security profiles](security-profiles.md#rule-set-2-01327)) covers them.
 
 Routing settings are the env names P1-9 holds (`*_BASE_URL`, `HTTP_PROXY`,
 `HTTPS_PROXY`, `ALL_PROXY`, TLS trust such as `NODE_EXTRA_CA_CERTS`,
-`CLAUDE_CODE_USE_BEDROCK` and `CLAUDE_CODE_USE_VERTEX`), `NODE_OPTIONS`, the
+`CLAUDE_CODE_USE_BEDROCK` and `CLAUDE_CODE_USE_VERTEX`), `NODE_OPTIONS`, `NODE_COMPILE_CACHE`, the
 code-loading names (`LD_PRELOAD`, `BASH_ENV` and the rest), Claude Code's
 `apiKeyHelper`, and Codex's provider and profile keys. No checkout file is ever edited:
 an agent may commit it. A refusal fails the run with the file and the

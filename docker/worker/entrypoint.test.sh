@@ -70,16 +70,17 @@ export LD_PRELOAD=/tc/media/planted.so
 export LD_AUDIT=/tc/media/audit.so
 export NODE_OPTIONS="--require /tc/media/planted.js"
 export NODE_PATH=/tc/media/node
+export NODE_COMPILE_CACHE=/tc/media/cache
 ENV
 printf 'export JAVA_HOME=/tc/java\n' > "$tmp/tc/java/env.sh"
 (
   export LD_PRELOAD=/usr/local/lib/eve/eve-nodump.so
-  unset LD_LIBRARY_PATH LD_AUDIT NODE_OPTIONS NODE_PATH
+  unset LD_LIBRARY_PATH LD_AUDIT NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE
   EVE_TOOLCHAIN_PATHS=/tc/media/bin source_runner_toolchains "$tmp/tc"
   # Exported, with the runner's value (no `env | grep -q`: under pipefail
   # grep's early exit could fail the pipeline).
   [[ $(declare -p LD_PRELOAD 2>/dev/null) == 'declare -x LD_PRELOAD="/usr/local/lib/eve/eve-nodump.so"' ]] || fail "the runner preload was not kept: ${LD_PRELOAD:-unset}"
-  for name in LD_LIBRARY_PATH LD_AUDIT NODE_OPTIONS NODE_PATH; do
+  for name in LD_LIBRARY_PATH LD_AUDIT NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE; do
     [[ ! -v $name ]] || fail "$name from env.sh reached the runner: ${!name}"
   done
   [[ $JAVA_HOME == /tc/java ]] || fail "JAVA_HOME from env.sh was lost"
