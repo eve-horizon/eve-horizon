@@ -18,9 +18,10 @@ import { FakeRunnerKube, pendingStatus, readyStatus } from './__tests__/fake-run
  */
 
 // egress.default_deny: the project's runner policies come before any claim or pod.
-const egress = vi.hoisted(() => ({ refusal: undefined as string | undefined, calls: 0 }));
+const egress = vi.hoisted(() => ({ refusal: undefined as string | undefined, calls: 0, strict: false }));
 vi.mock('../network/runner-egress.js', () => ({
   ensureRunnerEgress: vi.fn(async () => { egress.calls += 1; kube.calls.push(['ensure-runner-egress']); return egress.refusal; }),
+  runnerEgressIsStrict: vi.fn(async () => egress.strict),
 }));
 
 const submit = { kind: 'agent' as const, job_id: 'shop-1', attempt_id: 'att-1', project_id: 'proj_shop', job_token: 't', api_url: 'http://api.test' };
@@ -44,6 +45,7 @@ beforeEach(() => {
   kube.claimedPod = claimedPod();
   setRunnerKube(kube);
   egress.refusal = undefined;
+  egress.strict = false;
   submittedTo = [];
   submittedKeys = [];
   resetSandboxDiscovery();
@@ -193,6 +195,39 @@ describe('runner pod backends', () => {
     expect(outcome.success).toBe(true);
     expect(claimsCreated()).toEqual([]);
     expect(podsCreated()).toHaveLength(1);
+  });
+
+  it('creates the pod directly for a strict job, with its project label from the start, and claims no warm pod', async () => {
+    const outcome = await dispatchToRunnerPod({ ...submit, self_check: 'enforce' }, {
+      pod: { jobClass: 'chat', timeoutSeconds: 1200, runtimeClass: 'gvisor' },
+      readResult: async () => (submittedTo.length > 0 ? { success: true, exit_code: 0 } : null),
+    });
+    expect(outcome.success).toBe(true);
+    expect(claimsCreated()).toEqual([]);
+    expect(podsCreated()).toEqual([expect.objectContaining({
+      metadata: expect.objectContaining({ labels: expect.objectContaining({ 'eve.horizon/project-id': 'proj_shop' }) }),
+    })]);
+  });
+
+  it("creates the pod directly when the project's runner egress is strict, even with the runner mode on audit", async () => {
+    egress.strict = true;
+    const outcome = await dispatchToRunnerPod({ ...submit, self_check: 'audit' }, {
+      pod: { jobClass: 'chat', timeoutSeconds: 1200, runtimeClass: 'gvisor' },
+      readResult: async () => (submittedTo.length > 0 ? { success: true, exit_code: 0 } : null),
+    });
+    expect(outcome.success).toBe(true);
+    expect(claimsCreated()).toEqual([]);
+    expect(podsCreated()).toHaveLength(1);
+  });
+
+  it.each(['audit', 'off'] as const)('still claims a warm pod for a job under %s', async (mode) => {
+    const outcome = await dispatchToRunnerPod({ ...submit, self_check: mode }, {
+      pod: { jobClass: 'chat', timeoutSeconds: 1200, runtimeClass: 'gvisor' },
+      readResult: async () => (submittedTo.length > 0 ? { success: true, exit_code: 0 } : null),
+    });
+    expect(outcome.success).toBe(true);
+    expect(claimsCreated()).toHaveLength(1);
+    expect(podsCreated()).toEqual([]);
   });
 
   it('fails with the missing runner namespace and the install step it needs', async () => {

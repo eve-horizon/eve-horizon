@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EgressProviderMissingError } from '@eve/shared';
-import { ensureRunnerEgress, registerRunnerEgress } from './runner-egress.js';
+import { ensureRunnerEgress, registerRunnerEgress, runnerEgressIsStrict } from './runner-egress.js';
 
 /**
  * The dispatch hook: before a runner pod starts, its project's runner
@@ -103,5 +103,22 @@ describe('ensureRunnerEgress', () => {
     registerRunnerEgress({ ensureRunnersForDispatch: vi.fn(async () => { throw new EgressProviderMissingError(); }) });
     await expect(ensureRunnerEgress('proj_shop')).resolves
       .toBe('egress allow lists need a provider (EVE_EGRESS_FQDN_PROVIDER) (rule egress.allow_hosts)');
+  });
+});
+
+describe('runnerEgressIsStrict', () => {
+  it('is false with no egress service registered, or no project', async () => {
+    registerRunnerEgress(null);
+    expect(await runnerEgressIsStrict('proj_shop')).toBe(false);
+    registerRunnerEgress({ ensureRunnersForDispatch: vi.fn(), runnerEgressStrict: vi.fn(async () => true) });
+    expect(await runnerEgressIsStrict(undefined)).toBe(false);
+  });
+
+  it("answers from the registered service, and counts a profile it cannot read as strict", async () => {
+    registerRunnerEgress({ ensureRunnersForDispatch: vi.fn(), runnerEgressStrict: vi.fn(async () => false) });
+    expect(await runnerEgressIsStrict('proj_shop')).toBe(false);
+    registerRunnerEgress({ ensureRunnersForDispatch: vi.fn(), runnerEgressStrict: vi.fn(async () => { throw new Error('db down'); }) });
+    expect(await runnerEgressIsStrict('proj_shop')).toBe(true);
+    registerRunnerEgress(null);
   });
 });

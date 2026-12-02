@@ -5,9 +5,17 @@ import { ScriptExecutorService } from '../script-executor/script-executor.servic
 
 export const RUNNER_EXECUTOR = 'RUNNER_EXECUTOR';
 
+/**
+ * The runner's self-check as the executor sees it: awaited before anything
+ * the project controls (workspace hooks, the harness) starts. It resolves to
+ * a failed result to refuse the job, else null. Calling it again returns the
+ * same answer.
+ */
+export type BeforeJobCode = () => Promise<RunnerResultReport | null>;
+
 /** Runs one submitted job and returns the result the runner reports. */
 export interface RunnerExecutor {
-  run(submit: RunnerSubmit, client: RunnerApiClient): Promise<RunnerResultReport>;
+  run(submit: RunnerSubmit, client: RunnerApiClient, opts?: { beforeJobCode?: BeforeJobCode }): Promise<RunnerResultReport>;
 }
 
 type LogEntry = { type: string; content: Record<string, unknown> };
@@ -103,16 +111,18 @@ export class RunnerLogSink {
 
 /** The runner's executor: the worker's own agent and script code, fed by the prepared job. */
 export class RunnerJobExecutor implements RunnerExecutor {
-  async run(submit: RunnerSubmit, client: RunnerApiClient): Promise<RunnerResultReport> {
+  async run(submit: RunnerSubmit, client: RunnerApiClient, opts: { beforeJobCode?: BeforeJobCode } = {}): Promise<RunnerResultReport> {
     const sink = new RunnerLogSink(client);
     try {
       if (submit.kind === 'agent' && submit.agent) {
-        const service = InvokeService.forRunner(submit.agent, client, sink);
+        const service = InvokeService.forRunner(submit.agent, client, sink, { beforeJobCode: opts.beforeJobCode });
         const invocation: HarnessInvocation = {
           ...submit.agent.invocation,
           workspacePath: path.join(process.env.EVE_WORKSPACE_ROOT ?? '/opt/eve/workspaces', submit.attempt_id),
         };
         const result = await service.execute(invocation);
+        const refusal = service.refusedBeforeJobCode();
+        if (refusal) return refusal;
         return {
           success: result.success,
           exit_code: result.exitCode ?? (result.success ? 0 : 1),
@@ -126,6 +136,9 @@ export class RunnerJobExecutor implements RunnerExecutor {
         };
       }
       if (submit.kind === 'script' && submit.script) {
+        // A script is all project code: nothing of it starts before the check.
+        const refusal = await opts.beforeJobCode?.();
+        if (refusal) return refusal;
         const service = ScriptExecutorService.forRunner({ project_id: submit.project_id, job_token: submit.job_token, script: submit.script }, client, sink);
         const result = await service.execute(submit.job_id, submit.attempt_id);
         return {

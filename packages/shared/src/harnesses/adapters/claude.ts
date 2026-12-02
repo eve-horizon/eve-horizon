@@ -58,6 +58,10 @@ function createClaudeFamilyAdapter(
           ...auth.env,
           ANTHROPIC_BASE_URL: ctx.env.ANTHROPIC_BASE_URL,
           CLAUDE_CONFIG_DIR: effectiveConfigDir,
+          // A job needs the model API only. Claude Code's telemetry, error
+          // reporting and update checks cost about a second of its start
+          // (more where egress drops those hosts), and send job data nowhere useful.
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
         },
       };
     },

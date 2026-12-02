@@ -50,9 +50,19 @@ are not part of start latency (see `eve job receipt <id>`).
 
 A `fallback` on a sample means a claim was tried and the worker fell back to
 a plain pod, so the sample carries up to `EVE_SANDBOX_CLAIM_TIMEOUT`
-(default 10 s) of waiting first. `heavy` jobs, and jobs with toolchains or
-app CLIs, never use a warm pool. Without `pod_timing` (older workers), tell
-cold from scale-from-zero by the node pool's events.
+(default 10 s) of waiting first. `heavy` jobs, jobs with toolchains or app
+CLIs, and every job of a `strict` project never use a warm pool (see
+[runner pods](runner-pods.md), the egress self-check). Without `pod_timing`
+(older workers), tell cold from scale-from-zero by the node pool's events.
+
+The start time here ends when the runner accepts the job. What a person
+waits for runs on to the harness's first output: the self-check (beside the
+workspace checkout), workspace hooks, and the harness's own start. The job's
+log entries carry those times (`lifecycle_*` entries and the harness `event`
+lines, each with the pod's `ts`). Claude-family harnesses run Claude Code
+with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`: a job needs only the model
+API, and the telemetry, error reporting and update checks cost about a
+second of Claude Code's start (median 2.9 s to 1.9 s on a test install).
 
 The class follows [runner pods](runner-pods.md#job-classes-and-templates):
 `chat` is a job labelled `chat`; `job` is everything else; `heavy` is a

@@ -43,7 +43,7 @@ import {
   sandboxCrdsPresent,
   sandboxPoolSize,
 } from './sandbox-claim-backend.js';
-import { ensureRunnerEgress } from '../network/runner-egress.js';
+import { ensureRunnerEgress, runnerEgressIsStrict } from '../network/runner-egress.js';
 
 /** Where a runner pod comes from: a plain pod, or a SandboxClaim. */
 export interface RunnerPodBackend {
@@ -258,8 +258,13 @@ export interface DispatchToRunnerPodOptions {
  * identical pod created directly (a pool sized 0 would only make the claim
  * wait for a cold pod). A job with init containers (toolchains, app CLIs) or
  * a resource class it names (sized pod) always gets a plain pod: a claim
- * cannot vary the pod. Every class works in an emptyDir unless heavy's
- * workspace is set to a claim (`runnerWorkspace`).
+ * cannot vary the pod. So does a job under the strict profile (self-check
+ * `enforce`): its project's runner policies select pods by project label,
+ * and a warm pod gets that label only when claimed, which the network layer
+ * can take tens of seconds to apply to a running pod. Until then the pod
+ * cannot reach the API. A pod created with its labels has them from its
+ * first packet. Every class works in an emptyDir unless heavy's workspace is
+ * set to a claim (`runnerWorkspace`).
  */
 async function runnerBackendFor(
   submit: RunnerSubmit,
@@ -293,9 +298,12 @@ async function runnerBackendFor(
     fallback,
   });
   const varies = (plan.toolchains?.length ?? 0) > 0 || (plan.appClis?.length ?? 0) > 0 || Boolean(plan.resources);
+  const strict = submit.self_check === 'enforce';
   // A warm pod takes a submit only with the worker's pool key; without one, claim nothing.
   const poolKey = runnerPoolKey();
-  if (varies || !poolKey || !(await sandboxCrdsPresent()) || !(await sandboxPoolSize(namespace, jobClass))) return plain();
+  if (varies || strict || !poolKey || !(await sandboxCrdsPresent()) || !(await sandboxPoolSize(namespace, jobClass))) return plain();
+  // Strict runner egress (with the runner mode not strict) also needs the label from the start.
+  if (await runnerEgressIsStrict(submit.project_id)) return plain();
 
   const claim = createSandboxClaimBackend({
     namespace,
