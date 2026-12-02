@@ -18,7 +18,7 @@
 
 import type * as k8s from '@kubernetes/client-node';
 import { SANDBOX_API_GROUP, SANDBOX_API_VERSION, type PodEventLike, type PodLike } from '@eve/shared';
-import { isK8sNotFound, wrapK8sError } from '../deployer/k8s-error.js';
+import { isK8sConflict, isK8sNotFound, wrapK8sError } from '../deployer/k8s-error.js';
 
 const SANDBOX_VERSION = SANDBOX_API_VERSION.split('/')[1];
 
@@ -52,6 +52,13 @@ export interface RunnerKube {
   readPod(namespace: string, name: string, signal?: AbortSignal): Promise<PodLike | null>;
   listPods(namespace: string, labelSelector: string, signal?: AbortSignal): Promise<PodLike[]>;
   deletePod(namespace: string, name: string, gracePeriodSeconds?: number): Promise<void>;
+  /**
+   * Set annotations on a pod only while it is still at `resourceVersion`:
+   * 'ok', 'conflict' (it changed: another worker got there first), or 'gone'.
+   * Annotations only, never labels: a running pod's labels feed its network
+   * identity, which some network layers apply late.
+   */
+  annotatePodIf(namespace: string, name: string, resourceVersion: string, annotations: Record<string, string>): Promise<'ok' | 'conflict' | 'gone'>;
   deletePvc(namespace: string, name: string): Promise<void>;
   /** The pod's events, oldest first; null when they cannot be read (no rights, API error). */
   podEvents(namespace: string, podName: string): Promise<PodEventLike[] | null>;
@@ -146,6 +153,23 @@ class ClientRunnerKube implements RunnerKube {
       await call('delete pod', () => this.core.deleteNamespacedPod(name, namespace, undefined, undefined, gracePeriodSeconds));
     } catch (err) {
       if (!isK8sNotFound(err)) throw wrapK8sError(err, 'delete', { kind: 'Pod', name, namespace });
+    }
+  }
+
+  async annotatePodIf(namespace: string, name: string, resourceVersion: string, annotations: Record<string, string>) {
+    try {
+      await call('annotate pod', () => this.core.patchNamespacedPod(
+        name,
+        namespace,
+        { metadata: { resourceVersion, annotations } },
+        undefined, undefined, undefined, undefined, undefined,
+        { headers: { 'Content-Type': 'application/merge-patch+json' } },
+      ));
+      return 'ok' as const;
+    } catch (err) {
+      if (isK8sNotFound(err)) return 'gone' as const;
+      if (isK8sConflict(err)) return 'conflict' as const;
+      throw wrapK8sError(err, 'patch', { kind: 'Pod', name, namespace });
     }
   }
 

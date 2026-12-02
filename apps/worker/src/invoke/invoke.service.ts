@@ -68,6 +68,10 @@ import {
   type ChatDeliveryContext,
   RUNNER_DECIDED_RULES,
   RUNNER_SETTINGS,
+  SPARE_SETTINGS,
+  SPARE_DEFAULT_IDLE_SECONDS,
+  SPARE_DEFAULT_MAX_TOTAL,
+  type RunnerClass,
   selectRunnerClass,
   type SecurityProfile,
   type PreparedAgentJob,
@@ -142,6 +146,7 @@ import { resolveHarnessAdapter, type HarnessName, type PermissionPolicy, type Ha
 import { CHECKOUT_SETTINGS_RULE, holdCheckoutSettings } from '@eve/shared';
 import { selectedCodexAuth, type CodexAuthSelection } from '@eve/shared';
 import { dispatchToRunnerPod, runnerApiUrl, type RunnerOutcome } from './runner-dispatch.js';
+import type { SpareSettings } from './runner-spares.js';
 import { orgFsPodMount } from './org-fs-plan.js';
 import { resolveEveAgentCliCommand, type EveAgentCliCommand } from './eve-agent-cli-command.js';
 import { buildSanitizedHarnessEnv, buildAppApiEnvVars, mintJobAppLinkTokens } from '@eve/shared';
@@ -243,6 +248,23 @@ export class InvokeService implements OnModuleInit {
   /** Git metadata the runner recorded for its attempt (sent with its result). */
   runnerGitMeta(): ResolvedGitMetadata | undefined {
     return this.runner?.gitMeta;
+  }
+
+  /** Instance settings for spare runner pods of a class (runner-pods.md, spares); undefined when off. */
+  private async spareSettings(jobClass: RunnerClass): Promise<SpareSettings | undefined> {
+    if (jobClass === 'heavy') return undefined;
+    const settings = systemSettingsQueries(this.db);
+    const number = async (key: string, fallback: number) => {
+      const value = Number((await settings.get(key))?.value ?? fallback);
+      return Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
+    };
+    const count = await number(SPARE_SETTINGS.count(jobClass), 0);
+    if (count === 0) return undefined;
+    return {
+      count: Math.min(count, 4),
+      idleSeconds: Math.min(3600, Math.max(120, await number(SPARE_SETTINGS.idleSeconds, SPARE_DEFAULT_IDLE_SECONDS))),
+      maxTotal: await number(SPARE_SETTINGS.maxTotal, SPARE_DEFAULT_MAX_TOTAL),
+    };
   }
 
   /** The runner's self-check refusal, when it stopped the job before any job code. */
@@ -1346,19 +1368,21 @@ export class InvokeService implements OnModuleInit {
     const job = await this.jobs.findById(effectiveInvocation.jobId) as { labels?: string[] | null; hints?: Record<string, unknown> | null } | null;
     const hints = job?.hints ?? {};
     const orgFs = orgFsPodMount(effectiveInvocation.data?.orgfs_mount, { strict: mode.profile === 'strict' });
+    const jobClass = selectRunnerClass({
+      labels: job?.labels,
+      toolchains: prepared.invocation.toolchains,
+      appClis: prepared.invocation.appClis,
+      resourceOverride: Boolean(runnerResources),
+      hint: typeof hints.runner_class === 'string' ? hints.runner_class : null,
+    });
     const outcome = await dispatchToRunnerPod(submit, {
+      spares: await this.spareSettings(jobClass),
       pod: {
         toolchains: prepared.invocation.toolchains,
         appClis: prepared.invocation.appClis,
         resources: runnerResources,
         orgFs,
-        jobClass: selectRunnerClass({
-          labels: job?.labels,
-          toolchains: prepared.invocation.toolchains,
-          appClis: prepared.invocation.appClis,
-          resourceOverride: Boolean(runnerResources),
-          hint: typeof hints.runner_class === 'string' ? hints.runner_class : null,
-        }),
+        jobClass,
         timeoutSeconds: typeof hints.timeout_seconds === 'number' ? hints.timeout_seconds : undefined,
         runtimeClass: (await systemSettingsQueries(this.db).get(RUNNER_SETTINGS.runtimeClass))?.value ?? null,
       },

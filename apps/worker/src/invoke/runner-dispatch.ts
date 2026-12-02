@@ -35,6 +35,7 @@ import {
   type RunnerSubmit,
 } from '@eve/shared';
 import { createPlainPodBackend, type PodCreatedMeta, type RunnerPodPlan, type RunnerPodStartup } from './k8s-runner.js';
+import { ensureSpare, spareBuild, takeSpare, type SpareSettings, type TakenSpare } from './runner-spares.js';
 import { parseDurationMs, runnerKube } from './runner-kube.js';
 import {
   SandboxClaimUnavailable,
@@ -58,6 +59,11 @@ export interface RunnerPodBackend {
   podEnded(): Promise<boolean>;
   /** Remove the pod (and anything created with it). Idempotent. */
   stop(cancelled: boolean): Promise<void>;
+  /**
+   * A spare's submit failed: give the spare up and start a fresh pod in its
+   * place (once). Backends without a cheaper fallback leave this out.
+   */
+  fallBack?(reason: string, signal?: AbortSignal): ReturnType<RunnerPodBackend['start']>;
 }
 
 export interface RunnerDispatchDeps {
@@ -122,11 +128,19 @@ export async function runInRunnerPod(submit: RunnerSubmit, deps: RunnerDispatchD
   const graceMs = opts.resultGraceMs ?? 30_000;
   try {
     const marks: RunnerStartupMarks = { dispatch: opts.dispatchAt ?? Date.now(), ...(opts.receivedAt ? { received: opts.receivedAt } : {}) };
-    const pod = await deps.backend.start(signal);
+    let pod = await deps.backend.start(signal);
     marks.createRequested = pod.startup?.createRequested;
     marks.created = pod.startup?.created;
     marks.readySeen = pod.startup?.readySeen ?? Date.now();
-    await deps.submit(pod.ip, submit, pod.submitKey ?? opts.inboundKey, signal, marks);
+    try {
+      await deps.submit(pod.ip, submit, pod.submitKey ?? opts.inboundKey, signal, marks);
+    } catch (err) {
+      // A spare that would not take the job (it ended, or refused the key): once, a fresh pod.
+      if (!deps.backend.fallBack || signal?.aborted) throw err;
+      pod = await deps.backend.fallBack(err instanceof Error ? err.message : String(err), signal);
+      marks.readySeen = pod.startup?.readySeen ?? Date.now();
+      await deps.submit(pod.ip, submit, pod.submitKey ?? opts.inboundKey, signal, marks);
+    }
     marks.submitted = Date.now();
     await opts.onSubmitted?.();
     await opts.onStartup?.(marks, pod.startup).catch((err) => {
@@ -236,6 +250,8 @@ export interface DispatchToRunnerPodOptions {
     /** Instance setting runner.runtime_class. */
     runtimeClass?: string | null;
   };
+  /** Spare runner pods for this job's class (instance settings runner.spares.*); off when absent or count 0. */
+  spares?: SpareSettings;
   /** The runner's pushed result, read from the database. */
   readResult(attemptId: string): Promise<RunnerResultReport | null>;
   onPodCreated?: (meta: PodCreatedMeta) => Promise<void>;
@@ -301,6 +317,28 @@ async function runnerBackendFor(
   const strict = submit.self_check === 'enforce';
   // A warm pod takes a submit only with the worker's pool key; without one, claim nothing.
   const poolKey = runnerPoolKey();
+  // A spare of the job's project and class, when the instance keeps them:
+  // created with the project's labels, so strict jobs may take one too.
+  const spares = opts.spares;
+  if (spares && spares.count > 0 && jobClass !== 'heavy' && !varies && poolKey) {
+    const build = spareBuild(poolKey.sha256, runtime);
+    let takeFailed = false;
+    const taken = await takeSpare({
+      namespace, projectId: submit.project_id, jobClass, jobId: submit.job_id, attemptId: submit.attempt_id,
+      poolKey: poolKey.key, build, idleSeconds: spares.idleSeconds, signal: opts.signal,
+    }).catch((err) => {
+      // A take that cannot work (no patch right, say) must not leave spares nobody takes.
+      takeFailed = true;
+      console.warn(`[runner] could not take a spare for ${submit.project_id}: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    });
+    if (!takeFailed) {
+      // The project is active: keep a spare ready for its next job, in the background.
+      void ensureSpare({ namespace, projectId: submit.project_id, jobClass, settings: spares, poolKey: poolKey.key, build, runtime })
+        .catch((err) => console.warn(`[runner] could not start a spare for ${submit.project_id}: ${err instanceof Error ? err.message : String(err)}`));
+    }
+    if (taken) return spareBackend(taken, namespace, (reason) => plain(reason), opts.onPodCreated);
+  }
   if (varies || strict || !poolKey || !(await sandboxCrdsPresent()) || !(await sandboxPoolSize(namespace, jobClass))) return plain();
   // Strict runner egress (with the runner mode not strict) also needs the label from the start.
   if (await runnerEgressIsStrict(submit.project_id)) return plain();
@@ -341,6 +379,63 @@ async function runnerBackendFor(
     },
     podEnded: () => active.podEnded(),
     stop: (cancelled) => active.stop(cancelled),
+  };
+}
+
+/**
+ * A taken spare (runner-spares.ts) as a backend. It is Ready already; one
+ * that does not answer /health within a short budget is deleted and the job
+ * gets a fresh pod. Otherwise it ends and is removed like a plain pod.
+ */
+function spareBackend(
+  taken: TakenSpare,
+  namespace: string,
+  fallback: (reason: string) => RunnerPodBackend,
+  onPodCreated?: (meta: PodCreatedMeta) => Promise<void>,
+): RunnerPodBackend {
+  let active: RunnerPodBackend | null = null;
+  let takenAt = Date.now();
+  // Give the spare up for a fresh pod: delete it first, so a submit it may
+  // have taken after all cannot run beside the fresh pod's.
+  const giveUp = async (reason: string, signal?: AbortSignal) => {
+    await runnerKube().deletePod(namespace, taken.podName, 0).catch(() => undefined);
+    console.warn(`[runner] ${reason}; creating the runner pod directly`);
+    active = fallback(reason);
+    const started = await active.start(signal);
+    return started.startup ? { ...started, startup: { ...started.startup, fallbackMs: Date.now() - takenAt } } : started;
+  };
+  return {
+    async start(signal) {
+      takenAt = Date.now();
+      const budgetMs = positiveMs(process.env.EVE_SPARE_HEALTH_TIMEOUT_MS, 2000);
+      if (!(await runnerAnswers(taken.ip, budgetMs, signal))) {
+        return giveUp(`spare ${taken.podName} did not answer /health within ${budgetMs}ms`, signal);
+      }
+      await onPodCreated?.({ runtime: 'k8s', backend: 'spare', pod_name: taken.podName, namespace });
+      return {
+        ip: taken.ip, podName: taken.podName, namespace, submitKey: taken.key,
+        startup: { backend: 'spare', pod: taken.pod, createRequested: takenAt, readySeen: Date.now() },
+      };
+    },
+    async fallBack(reason, signal) {
+      if (active) throw new Error(reason);
+      return giveUp(`spare ${taken.podName} did not take the job (${reason})`, signal);
+    },
+    async podEnded() {
+      if (active) return active.podEnded();
+      try {
+        const pod = await runnerKube().readPod(namespace, taken.podName);
+        return !pod || pod.status?.phase === 'Succeeded' || pod.status?.phase === 'Failed';
+      } catch (err) {
+        console.warn(`[runner] could not read pod ${taken.podName}, polling on: ${err instanceof Error ? err.message : String(err)}`);
+        return false;
+      }
+    },
+    async stop(cancelled) {
+      if (active) return active.stop(cancelled);
+      await runnerKube().deletePod(namespace, taken.podName, cancelled ? 5 : undefined)
+        .catch((err) => console.error(`Failed to delete pod ${taken.podName}: ${err instanceof Error ? err.message : err}`));
+    },
   };
 }
 
