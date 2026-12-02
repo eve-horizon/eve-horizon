@@ -66,7 +66,7 @@ export interface RunnerStartupMarks {
 }
 
 export interface RunnerStartupTiming {
-  backend: 'pod' | 'sandbox';
+  backend: 'pod' | 'sandbox' | 'spare';
   runner_class: RunnerClass;
   workspace: 'emptyDir' | 'pvc';
   /** A claimed pod that was running before the claim (a warm pool hit). */
@@ -168,7 +168,7 @@ function durationMs(text: string): number | null {
 
 /** Start-up timing for an attempt, from the worker's marks and the pod as it was when Ready. */
 export function runnerStartupTiming(input: {
-  backend: 'pod' | 'sandbox';
+  backend: 'pod' | 'sandbox' | 'spare';
   runnerClass: RunnerClass;
   workspace: 'emptyDir' | 'pvc';
   marks: RunnerStartupMarks;
@@ -180,9 +180,10 @@ export function runnerStartupTiming(input: {
   const { marks, pod } = input;
   const podCreated = epoch(pod?.metadata?.creationTimestamp);
   // A claimed pod created a second or more before the claim was a warm pool hit.
-  const warm = input.backend === 'sandbox' && podCreated != null && marks.createRequested != null
+  const preStarted = input.backend === 'sandbox' || input.backend === 'spare';
+  const warm = preStarted && podCreated != null && marks.createRequested != null
     ? podCreated < marks.createRequested - 1000
-    : input.backend === 'sandbox' ? null : false;
+    : preStarted ? null : false;
   // A warm pod's own start-up happened before this job and is not its cost.
   const own = pod && !warm ? pod : null;
   const scheduled = own ? conditionTime(own, 'PodScheduled') : null;

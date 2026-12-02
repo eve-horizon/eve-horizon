@@ -17,6 +17,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "persistentvolumeclaims"]
     verbs: ["create", "get", "list", "watch", "delete"]
+  # Taking a spare runner pod sets annotations under its resourceVersion (never labels).
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["patch"]
   # A runner pod's start-up timing (scheduling, image pull) is read from its
   # events once it is Ready. Best-effort: without this the rest is recorded.
   - apiGroups: [""]

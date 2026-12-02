@@ -1,8 +1,48 @@
 import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
 import type { Db } from '@eve/db';
+import { RUNNER_SPARE_IDLE_ENV, SPARE_LABEL } from '@eve/shared';
 
 const TERMINAL_STATUSES = ['succeeded', 'failed', 'cancelled'];
+
+type ReapablePod = {
+  metadata?: { name?: string; creationTimestamp?: string | Date; annotations?: Record<string, string>; labels?: Record<string, string> };
+  spec?: { containers?: Array<{ env?: Array<{ name: string; value?: string }> }> };
+  status?: { phase?: string };
+};
+
+/** An untaken spare older than its idle life plus this (stuck Pending, say) is deleted. */
+const SPARE_OVERDUE_SECONDS = 600;
+
+function spareIdleSeconds(pod: ReapablePod): number {
+  const value = pod.spec?.containers?.flatMap((c) => c.env ?? []).find((e) => e.name === RUNNER_SPARE_IDLE_ENV)?.value;
+  const seconds = Number(value);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : 3600;
+}
+
+/**
+ * Whether the reaper keeps or deletes a runner pod: young pods are kept;
+ * ended pods go; a job's pod goes once its attempt is over (or unknown); an
+ * untaken spare (no attempt yet) is kept, since it exits on its own when idle
+ * and its activeDeadlineSeconds bounds it; any other pod with no attempt is
+ * an orphan and goes.
+ */
+export function runnerPodFate(pod: ReapablePod, attemptStatus: Map<string, string>, now: number, graceMs: number): 'keep' | 'delete' {
+  const createdAt = pod.metadata?.creationTimestamp;
+  if (createdAt && (now - new Date(createdAt).getTime()) < graceMs) return 'keep';
+  const phase = pod.status?.phase;
+  if (phase === 'Failed' || phase === 'Succeeded') return 'delete';
+  const attemptId = pod.metadata?.annotations?.['eve.attempt_id'];
+  if (attemptId) {
+    const status = attemptStatus.get(attemptId);
+    return !status || TERMINAL_STATUSES.includes(status) ? 'delete' : 'keep';
+  }
+  if (pod.metadata?.labels?.[SPARE_LABEL] !== 'true') return 'delete';
+  // An untaken spare exits on its own when idle; one that has not (it never
+  // started, so its activeDeadlineSeconds never ran) goes once overdue.
+  const ageMs = createdAt ? now - new Date(createdAt).getTime() : Number.POSITIVE_INFINITY;
+  return ageMs > (spareIdleSeconds(pod) + SPARE_OVERDUE_SECONDS) * 1000 ? 'delete' : 'keep';
+}
 
 @Injectable()
 export class RunnerReaperService implements OnModuleInit, OnModuleDestroy {
@@ -130,36 +170,8 @@ export class RunnerReaperService implements OnModuleInit, OnModuleDestroy {
     for (const pod of pods) {
       const name = pod.metadata?.name;
       if (!name) continue;
-
-      const createdAt = pod.metadata?.creationTimestamp;
-      if (createdAt && (now - new Date(createdAt).getTime()) < graceMs) {
-        podNames.add(name); // too young, keep
-        continue;
-      }
-
-      const attemptId = pod.metadata?.annotations?.['eve.attempt_id'];
-      const podPhase = pod.status?.phase;
-
-      // Pod already terminal (Failed/Succeeded) — always delete
-      if (podPhase === 'Failed' || podPhase === 'Succeeded') {
-        podsToDelete.push(name);
-        continue;
-      }
-
-      // Check attempt status in DB
-      if (attemptId) {
-        const status = statusMap.get(attemptId);
-        if (!status || TERMINAL_STATUSES.includes(status)) {
-          podsToDelete.push(name);
-          continue;
-        }
-      } else {
-        // No attempt ID annotation — orphaned, delete
-        podsToDelete.push(name);
-        continue;
-      }
-
-      podNames.add(name); // still alive, keep
+      if (runnerPodFate(pod, statusMap, now, graceMs) === 'delete') podsToDelete.push(name);
+      else podNames.add(name);
     }
 
     // 5. Determine which PVCs to delete

@@ -1,6 +1,8 @@
-import { BadRequestException, Body, ConflictException, Controller, Get, Headers, HttpCode, Inject, Post, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Get, Headers, HttpCode, Inject, Post, UnauthorizedException, type OnModuleDestroy } from '@nestjs/common';
 import {
   RUNNER_INBOUND_KEY_HEADER,
+  RUNNER_SPARE_IDLE_ENV,
+  RUNNER_SPARE_PROJECT_ENV,
   RunnerApiClient,
   runnerSubmitError,
   runnerSubmitKeyMatches,
@@ -19,13 +21,31 @@ import { RUNNER_SELF_CHECK, type RunnerSelfCheck } from './runner-self-check.js'
  * result goes to the API with the job's own token, and the pod then exits.
  */
 @Controller()
-export class RunnerController {
+export class RunnerController implements OnModuleDestroy {
   private taken = false;
+  /** A spare's project (runner-pods.md, spares): it takes a job of that project only. */
+  private readonly spareProject = process.env[RUNNER_SPARE_PROJECT_ENV] || null;
+  private idleTimer: NodeJS.Timeout | null = null;
 
   constructor(
     @Inject(RUNNER_EXECUTOR) private readonly executor: RunnerExecutor,
     @Inject(RUNNER_SELF_CHECK) private readonly selfCheck: RunnerSelfCheck,
-  ) {}
+  ) {
+    // A spare not taken within its idle life ends (Succeeded); the reaper removes it.
+    const idleSeconds = Number(process.env[RUNNER_SPARE_IDLE_ENV] ?? '');
+    if (this.spareProject && Number.isFinite(idleSeconds) && idleSeconds > 0) {
+      this.idleTimer = setTimeout(() => {
+        if (this.taken) return;
+        console.log(`[runner] spare for ${this.spareProject} not taken in ${idleSeconds} s; exiting`);
+        process.exit(0);
+      }, idleSeconds * 1000);
+      this.idleTimer.unref();
+    }
+  }
+
+  onModuleDestroy(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+  }
 
   @Get('health')
   health(): { status: 'ok' } {
@@ -44,7 +64,11 @@ export class RunnerController {
     const error = runnerSubmitError(body);
     if (error) throw new BadRequestException(error);
     if (this.taken) throw new ConflictException('This runner has already taken its job');
+    if (this.spareProject && body.project_id !== this.spareProject) {
+      throw new ConflictException('This runner is a spare for another project');
+    }
     this.taken = true;
+    if (this.idleTimer) clearTimeout(this.idleTimer);
     void withCorrelationContext({ jobId: body.job_id, attemptId: body.attempt_id }, () => this.runInBackground(body))
       .catch((err) => console.error('[runner] Background execution failed:', err));
     return { accepted: true, attempt_id: body.attempt_id };

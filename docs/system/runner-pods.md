@@ -374,6 +374,57 @@ effect). Without the CRDs it does nothing. Templates set
 | `runner.runtime_class` | `gvisor` sets `runtimeClassName: gvisor`, the node selector `sandbox.gke.io/runtime: gvisor` and its `NoSchedule` toleration on every template and plain runner pod; another value sets the class name only; unset, none. |
 | `runner.runtime_class_opt_out` | Classes (comma separated) that run without the runtime class. |
 | `runner.warm_pool.chat`, `runner.warm_pool.job` | Warm pool sizes (default 0, at most 50). |
+| `runner.spares.chat`, `runner.spares.job` | Spares kept per active project (default 0 = off, at most 4). See Spares. |
+| `runner.spares.idle_seconds` | How long a spare waits for a job before it exits (default 900; 120 to 3600). |
+| `runner.spares.max_total` | Spares on the instance at most (default 4). |
+
+### Spares
+
+A warm pool cannot serve a project whose runner policies select pods by
+project label under strict (see the egress self-check): its pods would get
+the label only when claimed. A **spare** gives such a project a pre-started
+pod anyway. It is the plain pod a job of that project and class would get,
+created ahead with the project's labels (`eve.horizon/project-id`,
+`eve.horizon/spare: "true"`) and no job: no attempt label, no per-job env,
+no secrets. Nothing has run in it, and its labels never change.
+
+- **Takeover.** For a job of project P and class C (not heavy, no toolchains,
+  app CLIs or named resources; the worker needs a pool key), the worker lists
+  Running, Ready spares of (P, C) not yet taken, of its own build
+  (`eve.horizon/spare-build`: a hash of the runner image, the pool key and the
+  runtime class, so after an upgrade no job runs on an old image) and more
+  than a minute from their idle exit, newest first, and takes one by setting annotations
+  (`eve.horizon/taken-by`, `eve.attempt_id`, `eve.job_id`, safe-to-evict
+  false) in a patch that carries the pod's `resourceVersion`: of two workers
+  reaching for one spare, one wins and the other tries the next. It reads
+  the pod again (same UID, IP, Ready) and checks `/health` within
+  `EVE_SPARE_HEALTH_TIMEOUT_MS` (default 2 s). A spare that fails either, or
+  whose submit then fails (it ended, or refused the key), is deleted first and
+  the job gets a fresh pod.
+- **Submit key.** A spare's inbound key is
+  `HMAC-SHA256(pool key, "spare:" + pod name)`; the pod carries only its
+  hash, so any worker replica can submit to it and a leaked key opens that
+  pod only.
+- **In the pod.** `EVE_RUNNER_SPARE_PROJECT_ID` binds it: a submit for
+  another project gets 409. Its job's egress self-check runs as for any job,
+  beside the preparation. It takes one job, then ends like any plain pod. One
+  not taken within `EVE_RUNNER_SPARE_IDLE_SECONDS` exits.
+- **Replenish.** Each job of a class with spares on starts (in the
+  background, one at a time per project and class in a worker) a spare for
+  its project when the project has fewer than `runner.spares.<class>`
+  untaken spares of the current build and the instance fewer than
+  `runner.spares.max_total` (counting creates in flight; two worker replicas
+  may overshoot by one). Untaken spares of another build are deleted then. A
+  project's next job, a chat turn's follow-up say, then skips the pod start.
+- **Deadline.** `activeDeadlineSeconds` = idle life + a plain pod's
+  (`EVE_K8S_ACTIVE_DEADLINE_SECONDS`, default 7200), so a job taking a spare
+  has at least a plain pod's time.
+- **The reaper** keeps an untaken spare until its idle life + 10 minutes
+  (one that never started, its deadline not running, goes then) and treats a
+  taken one like any job's pod.
+
+Spares hold the class's requests on the runner node while idle (chat: 100m
+CPU, 512Mi memory).
 
 ### Runner pod labels
 
@@ -384,8 +435,10 @@ Stable; egress policies select on them.
 | `eve.type` | every runner pod | `runner` |
 | `eve.horizon/runner` | every runner pod (warm, claimed, plain) | `true` |
 | `eve.horizon/job-class` | every runner pod | `chat`, `job` or `heavy` |
-| `eve.horizon/project-id` | claimed and plain pods | the project id |
-| `eve.horizon/attempt-id` | claimed and plain pods | the attempt id |
+| `eve.horizon/project-id` | claimed, plain and spare pods | the project id |
+| `eve.horizon/attempt-id` | claimed and plain pods (not spares: a taken spare gets the `eve.attempt_id` annotation) | the attempt id |
+| `eve.horizon/spare` | spare pods | `true` |
+| `eve.horizon/spare-build` | spare pods | what the spare was built from (see Spares) |
 
 A warm pod has only the first three until it is claimed, so egress fails
 closed: `eve-runner-deny` (k8s/base) denies every `eve.horizon/runner=true`
@@ -401,7 +454,8 @@ every claim fails with `InvalidMetadata` (and falls back to plain pods).
 `k8s/base/runner-rbac.yaml`: a Role in the runner namespace with `create`,
 `get`, `delete` and `watch` on `sandboxclaims`; `get`, `list`, `create`,
 `patch` and `update` on `sandboxtemplates` and `sandboxwarmpools` (to render
-them); and pods and claims for the plain fallback. Nothing on `sandboxes`:
+them); pods and claims for the plain fallback; and `patch` on pods, to take
+a spare by its annotations. Nothing on `sandboxes`:
 only the controller creates them. The reaper scans both namespaces and leaves
 pods and claims owned by a `Sandbox` to the controller.
 

@@ -50,6 +50,25 @@ export const RUNNER_SETTINGS = {
   warmPool: (cls: RunnerClass) => `runner.warm_pool.${cls}`,
 } as const;
 
+/**
+ * Spare runner pods: a pristine pod per active project and class, created
+ * with the project's labels (runner-pods.md, spares). Off unless
+ * `runner.spares.<class>` is above 0.
+ */
+export const SPARE_SETTINGS = {
+  count: (cls: RunnerClass) => `runner.spares.${cls}`,
+  idleSeconds: 'runner.spares.idle_seconds',
+  maxTotal: 'runner.spares.max_total',
+} as const;
+export const SPARE_DEFAULT_IDLE_SECONDS = 900;
+export const SPARE_DEFAULT_MAX_TOTAL = 4;
+/** On a spare pod from its creation; never changes. */
+export const SPARE_LABEL = `${RUNNER_LABEL_DOMAIN}/spare`;
+/** On a spare from its creation: what it was built from (image, pool key, runtime class); see spareBuild. */
+export const SPARE_BUILD_LABEL = `${RUNNER_LABEL_DOMAIN}/spare-build`;
+/** Set (with the attempt annotations) when a worker takes a spare for a job. */
+export const SPARE_TAKEN_ANNOTATION = `${RUNNER_LABEL_DOMAIN}/taken-by`;
+
 /** How long a claim outlives its job's timeout before the controller removes it. */
 export const CLAIM_SHUTDOWN_MARGIN_SECONDS = 15 * 60;
 
@@ -241,7 +260,7 @@ export function buildRunnerSandboxClaim(opts: {
 }
 
 /** A label value: the id itself when it is a valid value (ids are), else a sanitised form. */
-function labelValue(value: string): string {
+export function labelValue(value: string): string {
   const normalized = value.replace(/[^A-Za-z0-9-_.]/g, '-').slice(0, 63);
   return normalized.replace(/^[^A-Za-z0-9]+/, '').replace(/[^A-Za-z0-9]+$/, '') || 'unknown';
 }

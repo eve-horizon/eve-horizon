@@ -120,7 +120,7 @@ export function runnerResourceNames(attemptId: string): { podName: string; pvcNa
   return { podName: buildK8sName(`eve-runner-${raw}`, hash), pvcName: buildK8sName(`eve-ws-${raw}`, hash) };
 }
 
-function requiredEnv(name: string): string {
+export function requiredEnv(name: string): string {
   const value = process.env[name];
   if (!value) throw new Error(`Missing required env: ${name}`);
   return value;
@@ -214,7 +214,7 @@ export type PodCreatedMeta = { runtime: string; pod_name: string; namespace: str
 
 /** What a backend's start learned: the pod as it was when Ready, and when each step happened. */
 export interface RunnerPodStartup {
-  backend: 'pod' | 'sandbox';
+  backend: 'pod' | 'sandbox' | 'spare';
   pod: PodLike | null;
   createRequested: number;
   created?: number;

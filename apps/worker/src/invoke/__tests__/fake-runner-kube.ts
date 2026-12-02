@@ -32,8 +32,31 @@ export class FakeRunnerKube implements RunnerKube {
   failCreate: Partial<Record<string, Error>> = {};
   /** Makes the next N pod reads fail with an API error that is not a 404 (a control-plane blip). */
   readPodFailures = 0;
+  /** Pods already in the cluster when a test starts (spares, say), with metadata and status. */
+  standing: Obj[] = [];
+  /** Pod names whose next conditional annotate loses to another worker. */
+  conflictOn = new Set<string>();
   private reads = new Map<string, number>();
   private gone = new Set<string>();
+
+  /** Standing pods and created spare pods matching every `key=value` of a selector. */
+  private matching(namespace: string, labelSelector: string): Obj[] {
+    const pairs = labelSelector.split(',').map((term) => term.split('='));
+    const spare = (o: Obj) => o.metadata?.labels?.['eve.horizon/spare'] === 'true';
+    return [...this.standing, ...this.created.filter((o) => o.kind === 'Pod' && spare(o))]
+      .filter((o) => (o.metadata?.namespace ?? namespace) === namespace && !this.gone.has(`${namespace}/${o.metadata?.name}`))
+      .filter((o) => pairs.every(([k, v]) => o.metadata?.labels?.[k] === v));
+  }
+
+  async annotatePodIf(namespace: string, name: string, resourceVersion: string, annotations: Record<string, string>) {
+    this.calls.push(['annotate Pod', namespace, name, ...Object.entries(annotations).map(([k, v]) => `${k}=${v}`)]);
+    const pod = [...this.standing, ...this.created].find((o) => o.kind !== 'PersistentVolumeClaim' && o.metadata?.name === name);
+    if (!pod || this.gone.has(`${namespace}/${name}`)) return 'gone' as const;
+    if (this.conflictOn.delete(name) || (pod.metadata.resourceVersion ?? '1') !== resourceVersion) return 'conflict' as const;
+    pod.metadata.annotations = { ...(pod.metadata.annotations ?? {}), ...annotations };
+    pod.metadata.resourceVersion = String(Number(pod.metadata.resourceVersion ?? '1') + 1);
+    return 'ok' as const;
+  }
 
   created_(kind: string): Obj[] {
     return this.created.filter((o) => o.kind === kind);
@@ -65,6 +88,8 @@ export class FakeRunnerKube implements RunnerKube {
     }
     if (this.gone.has(`${namespace}/${name}`)) return null;
     if (this.claimedPod?.metadata?.name === name) return { ...this.claimedPod, status: { ...this.claimedPod.status, phase: this.phase } };
+    const standing = this.standing.find((o) => o.metadata?.name === name);
+    if (standing) return standing as PodLike;
     const pod = this.created.find((o) => o.kind === 'Pod' && o.metadata?.name === name && o.metadata?.namespace === namespace);
     if (!pod) return null;
     const key = `${namespace}/${name}`;
@@ -79,7 +104,9 @@ export class FakeRunnerKube implements RunnerKube {
     this.calls.push(['list Pod', namespace, labelSelector]);
     const [key, value] = labelSelector.split('=');
     const pod = this.claimedPod;
-    return pod && pod.metadata.labels?.[key] === value ? [{ ...pod, status: { ...pod.status, phase: this.phase } }] : [];
+    const claimed = pod && pod.metadata.labels?.[key] === value ? [{ ...pod, status: { ...pod.status, phase: this.phase } }] : [];
+    const others = this.matching(namespace, labelSelector).map((o) => (o.status ? o : { ...o, status: readyStatus('10.3.0.1') }));
+    return [...claimed, ...others] as PodLike[];
   }
 
   async deletePod(namespace: string, name: string, gracePeriodSeconds?: number) {
