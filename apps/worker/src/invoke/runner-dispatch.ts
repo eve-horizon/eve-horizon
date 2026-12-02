@@ -64,6 +64,12 @@ export interface RunnerPodBackend {
    * place (once). Backends without a cheaper fallback leave this out.
    */
   fallBack?(reason: string, signal?: AbortSignal): ReturnType<RunnerPodBackend['start']>;
+  /**
+   * Called once the job is over and its pod removed, in the background: keeps
+   * a spare for the project's next job. Not earlier: a pod starting beside a
+   * job that is starting slows that job down.
+   */
+  afterJob?(): void;
 }
 
 export interface RunnerDispatchDeps {
@@ -320,6 +326,8 @@ async function runnerBackendFor(
   // A spare of the job's project and class, when the instance keeps them:
   // created with the project's labels, so strict jobs may take one too.
   const spares = opts.spares;
+  let afterJob: (() => void) | undefined;
+  const keepingSpares = <B extends RunnerPodBackend>(backend: B): B => (afterJob ? Object.assign(backend, { afterJob }) : backend);
   if (spares && spares.count > 0 && jobClass !== 'heavy' && !varies && poolKey) {
     const build = spareBuild(poolKey.sha256, runtime);
     let takeFailed = false;
@@ -333,15 +341,19 @@ async function runnerBackendFor(
       return null;
     });
     if (!takeFailed) {
-      // The project is active: keep a spare ready for its next job, in the background.
-      void ensureSpare({ namespace, projectId: submit.project_id, jobClass, settings: spares, poolKey: poolKey.key, build, runtime })
-        .catch((err) => console.warn(`[runner] could not start a spare for ${submit.project_id}: ${err instanceof Error ? err.message : String(err)}`));
+      // The project is active: keep a spare ready for its next job once this
+      // one is over. A spare booting while this job starts would compete with
+      // it for the node's CPU and slow the start a spare is there to speed up.
+      afterJob = () => {
+        void ensureSpare({ namespace, projectId: submit.project_id, jobClass, settings: spares, poolKey: poolKey.key, build, runtime })
+          .catch((err) => console.warn(`[runner] could not start a spare for ${submit.project_id}: ${err instanceof Error ? err.message : String(err)}`));
+      };
     }
-    if (taken) return spareBackend(taken, namespace, (reason) => plain(reason), opts.onPodCreated);
+    if (taken) return keepingSpares(spareBackend(taken, namespace, (reason) => plain(reason), opts.onPodCreated));
   }
-  if (varies || strict || !poolKey || !(await sandboxCrdsPresent()) || !(await sandboxPoolSize(namespace, jobClass))) return plain();
+  if (varies || strict || !poolKey || !(await sandboxCrdsPresent()) || !(await sandboxPoolSize(namespace, jobClass))) return keepingSpares(plain());
   // Strict runner egress (with the runner mode not strict) also needs the label from the start.
-  if (await runnerEgressIsStrict(submit.project_id)) return plain();
+  if (await runnerEgressIsStrict(submit.project_id)) return keepingSpares(plain());
 
   const claim = createSandboxClaimBackend({
     namespace,
@@ -353,7 +365,7 @@ async function runnerBackendFor(
     onWaiting: opts.onWaiting,
   });
   let active: RunnerPodBackend = claim;
-  return {
+  return keepingSpares({
     async start(signal) {
       const claimStarted = Date.now();
       try {
@@ -379,7 +391,7 @@ async function runnerBackendFor(
     },
     podEnded: () => active.podEnded(),
     stop: (cancelled) => active.stop(cancelled),
-  };
+  } satisfies RunnerPodBackend);
 }
 
 /**
@@ -465,38 +477,43 @@ export async function dispatchToRunnerPod(submit: RunnerSubmit, opts: DispatchTo
   const inbound = createRunnerInboundKey();
   const backend = await runnerBackendFor(submit, opts, inbound.sha256);
   const jobClass = opts.pod.jobClass ?? 'job';
-  return runInRunnerPod(submit, {
-    backend,
-    submit: submitToRunner,
-    readResult: opts.readResult,
-    sleep: (ms, signal) => delay(ms, undefined, { signal }),
-  }, {
-    inboundKey: inbound.key,
-    pollMs: parseInt(process.env.EVE_K8S_RUNNER_POLL_MS ?? '2000', 10),
-    timeoutMs: parseInt(process.env.EVE_K8S_POLL_TIMEOUT_MS ?? '1800000', 10),
-    resultGraceMs: parseInt(process.env.EVE_K8S_RUNNER_RESULT_GRACE_MS ?? '30000', 10),
-    signal: opts.signal,
-    dispatchAt,
-    receivedAt: opts.receivedAt,
-    onSubmitted: opts.onSubmitted,
-    onStartup: opts.onStartupTiming && (async (marks, startup) => {
-      // A warm pod's own start-up (before the claim) is not this job's; a pod started for it has events worth reading.
-      const meta = startup?.pod?.metadata;
-      const createdAt = meta?.creationTimestamp ? new Date(meta.creationTimestamp).getTime() : NaN;
-      const startedForJob = startup?.backend === 'pod' || (Number.isFinite(createdAt) && createdAt >= (marks.createRequested ?? 0) - 1000);
-      const events = meta?.name && meta.namespace && startedForJob ? await runnerKube().podEvents(meta.namespace, meta.name) : null;
-      await opts.onStartupTiming!(runnerStartupTiming({
-        backend: startup?.backend ?? 'pod',
-        runnerClass: jobClass,
-        workspace: workspaceKind(opts.pod),
-        marks,
-        pod: startup?.pod ?? null,
-        events,
-        fallback: startup?.fallback,
-        fallbackMs: startup?.fallbackMs,
-      }));
-    }),
-  });
+  try {
+    return await runInRunnerPod(submit, {
+      backend,
+      submit: submitToRunner,
+      readResult: opts.readResult,
+      sleep: (ms, signal) => delay(ms, undefined, { signal }),
+    }, {
+      inboundKey: inbound.key,
+      pollMs: parseInt(process.env.EVE_K8S_RUNNER_POLL_MS ?? '2000', 10),
+      timeoutMs: parseInt(process.env.EVE_K8S_POLL_TIMEOUT_MS ?? '1800000', 10),
+      resultGraceMs: parseInt(process.env.EVE_K8S_RUNNER_RESULT_GRACE_MS ?? '30000', 10),
+      signal: opts.signal,
+      dispatchAt,
+      receivedAt: opts.receivedAt,
+      onSubmitted: opts.onSubmitted,
+      onStartup: opts.onStartupTiming && (async (marks, startup) => {
+        // A warm pod's own start-up (before the claim) is not this job's; a pod started for it has events worth reading.
+        const meta = startup?.pod?.metadata;
+        const createdAt = meta?.creationTimestamp ? new Date(meta.creationTimestamp).getTime() : NaN;
+        const startedForJob = startup?.backend === 'pod' || (Number.isFinite(createdAt) && createdAt >= (marks.createRequested ?? 0) - 1000);
+        const events = meta?.name && meta.namespace && startedForJob ? await runnerKube().podEvents(meta.namespace, meta.name) : null;
+        await opts.onStartupTiming!(runnerStartupTiming({
+          backend: startup?.backend ?? 'pod',
+          runnerClass: jobClass,
+          workspace: workspaceKind(opts.pod),
+          marks,
+          pod: startup?.pod ?? null,
+          events,
+          fallback: startup?.fallback,
+          fallbackMs: startup?.fallbackMs,
+        }));
+      }),
+    });
+  } finally {
+    // Off the job's path: its pod is gone and its outcome is in hand.
+    backend.afterJob?.();
+  }
 }
 
 /**
