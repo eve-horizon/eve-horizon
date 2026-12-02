@@ -3,30 +3,48 @@ import { RunnerApiError, type RunnerApiClient, type RunnerResultReport, type Run
 
 export const RUNNER_SELF_CHECK = 'RUNNER_SELF_CHECK';
 
-/** Runs before the job's token is used; returns a failed result to refuse the job. */
+/**
+ * Runs while the runner prepares the job; nothing the project controls starts
+ * until it resolves. Returns a failed result to refuse the job.
+ */
 export type RunnerSelfCheck = (submit: RunnerSubmit, client: Pick<RunnerApiClient, 'updateRuntimeMeta'>) => Promise<RunnerResultReport | null>;
 
 const METADATA_HOST = '169.254.169.254';
 
-/** Whether a TCP connection to host:port opens within the timeout. */
+/**
+ * Whether a TCP connection to host:port opens within the timeout. The check
+ * runs beside the job's preparation, so the event loop can be busy when the
+ * timer fires: a connect that completed meanwhile is still waiting to be
+ * polled. The timeout therefore gives the loop one more turn before it
+ * answers "unreachable", so a busy loop cannot hide a reachable host.
+ */
 export function tcpReachable(host: string, port: number, timeoutMs = 1500): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = connect({ host, port });
-    const done = (reachable: boolean) => { socket.destroy(); resolve(reachable); };
-    socket.setTimeout(timeoutMs, () => done(false));
+    let settled = false;
+    const done = (reachable: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(reachable);
+    };
+    socket.setTimeout(timeoutMs, () => setImmediate(() => done(false)));
     socket.once('connect', () => done(true));
     socket.once('error', () => done(false));
   });
 }
 
 /**
- * The runner's egress self-check (rule isolation.runner_mode). Before the job
- * token is used, the runner opens TCP connections to the metadata server
- * (169.254.169.254:80) and the Kubernetes API (KUBERNETES_SERVICE_HOST:443).
- * The result goes to the attempt's runtime_meta.self_check, which the API
- * takes once. It is always written before job code starts, `off` (or no
- * mode) included, so job code, which holds the same token, finds the slot
- * taken; when the write fails the job does not run. A network error or a 5xx
+ * The runner's egress self-check (rule isolation.runner_mode). As the job
+ * arrives, while the runner fetches its secrets and checks out its workspace,
+ * it opens TCP connections to the metadata server (169.254.169.254:80) and
+ * the Kubernetes API (KUBERNETES_SERVICE_HOST:443); a dropped connection
+ * waits out the probe timeout, so this overlaps that preparation instead of
+ * delaying it. The result goes to the attempt's runtime_meta.self_check,
+ * which the API takes once. It is always written before job code starts
+ * (workspace hooks, the harness), `off` (or no mode) included, so job code,
+ * which holds the same token, finds the slot taken; when the write fails the
+ * job does not run. A network error or a 5xx
  * is retried (three times, backing off); a 409 on a retry means an earlier write landed (job
  * code cannot have run yet), so it counts as recorded. Under `enforce` (the
  * project's strict profile) a connection that opens fails the job with

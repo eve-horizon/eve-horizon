@@ -54,13 +54,23 @@ export class RunnerController {
     // The job (and its Eve CLI) talks to the API the worker named, with the job's token.
     process.env.EVE_API_URL = submit.api_url;
     const client = new RunnerApiClient({ apiUrl: submit.api_url, jobToken: submit.job_token, jobId: submit.job_id, attemptId: submit.attempt_id });
-    let report: RunnerResultReport;
-    try {
-      const refusal = await this.selfCheck(submit, client);
-      report = refusal ?? await this.executor.run(submit, client);
-    } catch (err) {
-      report = { success: false, exit_code: 1, error: err instanceof Error ? err.message : String(err) };
-    }
+    // The self-check runs while the runner prepares the job (checkout,
+    // resources, attachments); the executor waits for it before skills and
+    // anything the project controls (hooks, the harness), so job code still
+    // finds the slot taken.
+    const check = this.selfCheck(submit, client).catch((err): RunnerResultReport => ({
+      success: false,
+      exit_code: 1,
+      error_code: 'self_check_not_recorded',
+      error: `The runner could not record its self-check (${err instanceof Error ? err.message : String(err)}), so the job did not run.`,
+    }));
+    const executed = this.executor.run(submit, client, { beforeJobCode: () => check })
+      .catch((err): RunnerResultReport => ({ success: false, exit_code: 1, error: err instanceof Error ? err.message : String(err) }));
+    // A refusal is the result as soon as it is known: preparation (a slow
+    // checkout, say) does not hold it up, and stops at the gate.
+    let report = await Promise.race([executed, check.then((refusal) => refusal ?? executed)]);
+    // Fail closed: a check that refused the job, or was never recorded, is the result.
+    report = (await check) ?? report;
     try {
       await client.pushResult(report);
     } catch (err) {

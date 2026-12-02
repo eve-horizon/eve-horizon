@@ -265,10 +265,13 @@ isolate one org's files from another's.
 
 ### The egress self-check
 
-Before it uses the job token, the runner opens TCP connections to the
-metadata server (`169.254.169.254:80`) and the Kubernetes API
-(`KUBERNETES_SERVICE_HOST:443`) and reports the result in
-`runtime_meta.self_check`. The worker sets the mode in the submit:
+As a job arrives, the runner opens TCP connections to the metadata server
+(`169.254.169.254:80`) and the Kubernetes API (`KUBERNETES_SERVICE_HOST:443`)
+and reports the result in `runtime_meta.self_check`. A blocked connection is
+usually dropped, so each probe waits out its 1.5 s timeout; the check runs
+while the runner fetches the job's secrets and checks out its workspace, and
+nothing the project controls (workspace hooks, the harness) starts until it
+is recorded. The worker sets the mode in the submit:
 
 | Mode | When | A connection that opens |
 |---|---|---|
@@ -281,6 +284,18 @@ before job code starts. The API takes it once per attempt, so job code, which
 holds the same token, cannot fill the slot with a report of its own. When the
 write fails (an API error, or a report already there), the job does not run:
 "The runner could not record its self-check" (`error_code: self_check_not_recorded`).
+A refusal, or a report that could not be recorded, is the job's result even
+if preparation failed first.
+
+Jobs in `enforce` mode, and jobs of a project whose runner egress is strict
+(`egress.default_deny` or `egress.allow_hosts`), never take a warm pod: their
+project's runner policies select pods by the `eve.horizon/project-id` label,
+which a warm pod gets only when claimed, and some network layers (GKE
+Dataplane V2, for one) take tens of seconds to apply a new label to a running
+pod. Until then the pod cannot reach the API. Their pods are created with the
+label instead (see the backends below). On such a cluster a claimed warm pod
+of any profile also waits that long for its project's egress beyond DNS and
+the API, so keep `runner.warm_pool.*` at 0 there.
 
 ### Rules a runner applies itself
 

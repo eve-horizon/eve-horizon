@@ -63,6 +63,7 @@ import {
   mayReadJobAttachment,
   DEFAULT_AGENT_PERMISSIONS,
   RunnerApiClient,
+  type RunnerResultReport,
   chatThreadIdOf,
   type ChatDeliveryContext,
   RUNNER_DECIDED_RULES,
@@ -193,15 +194,24 @@ export class InvokeService implements OnModuleInit {
     client: RunnerApiClient;
     logs: Array<{ type: string; content: Record<string, unknown> }>;
     gitMeta?: ResolvedGitMetadata;
+    /** The runner's self-check, awaited before anything the project controls starts. */
+    beforeJobCode?: () => Promise<RunnerResultReport | null>;
+    /** The self-check's refusal, when it stopped the job. */
+    refusal?: RunnerResultReport;
   } | null = null;
 
   /**
    * The service as a runner pod runs it: no database, the prepared job, and
    * the attempt's push-only routes for everything it writes.
    */
-  static forRunner(prepared: PreparedAgentJob, client: RunnerApiClient, sink: { appendLog(type: string, content: Record<string, unknown>): void }): InvokeService {
+  static forRunner(
+    prepared: PreparedAgentJob,
+    client: RunnerApiClient,
+    sink: { appendLog(type: string, content: Record<string, unknown>): void },
+    opts: { beforeJobCode?: () => Promise<RunnerResultReport | null> } = {},
+  ): InvokeService {
     const service = new InvokeService(null as unknown as Db);
-    const runner = { prepared, client, logs: [] as Array<{ type: string; content: Record<string, unknown> }> } as NonNullable<InvokeService['runner']>;
+    const runner = { prepared, client, logs: [] as Array<{ type: string; content: Record<string, unknown> }>, beforeJobCode: opts.beforeJobCode } as NonNullable<InvokeService['runner']>;
     service.runner = runner;
     const own = prepared.invocation;
     const unavailable = (what: string) => async () => { throw new Error(`${what} is not available in a runner pod`); };
@@ -233,6 +243,26 @@ export class InvokeService implements OnModuleInit {
   /** Git metadata the runner recorded for its attempt (sent with its result). */
   runnerGitMeta(): ResolvedGitMetadata | undefined {
     return this.runner?.gitMeta;
+  }
+
+  /** The runner's self-check refusal, when it stopped the job before any job code. */
+  refusedBeforeJobCode(): RunnerResultReport | undefined {
+    return this.runner?.refusal;
+  }
+
+  /**
+   * In a runner pod, wait for the self-check before anything the project
+   * controls starts (workspace hooks, the harness). Its result slot is written
+   * once, before job code, so job code (which holds the same token) cannot
+   * write it. A refusal stops the job here.
+   */
+  private async awaitBeforeJobCode(): Promise<void> {
+    const gate = this.runner?.beforeJobCode;
+    if (!gate) return;
+    const refusal = await gate();
+    if (!refusal) return;
+    this.runner!.refusal = refusal;
+    throw new Error(refusal.error ?? 'The runner refused the job before it started.');
   }
 
   /** Earlier versions wrote jobs' Codex auth into this service's HOME; remove what is left (k8s only). */
@@ -1835,6 +1865,10 @@ export class InvokeService implements OnModuleInit {
         await this.stageAttachments(repoPath, chatFiles as ChatFile[], effectiveInvocation.jobId);
       }
 
+      // Nothing that reads project files with a tool (skills resolution runs
+      // git in pack directories), and nothing the project controls (hooks,
+      // the harness), runs before the runner's self-check is recorded.
+      await this.awaitBeforeJobCode();
       const skipWorkspaceSkills = await this.shouldSkipWorkspaceSkills(effectiveInvocation);
       if (skipWorkspaceSkills) {
         await this.logLifecycleEvent(effectiveInvocation.attemptId, 'workspace', 'log', {
@@ -2673,6 +2707,7 @@ export class InvokeService implements OnModuleInit {
       await cancellation?.check();
       cancellation?.signal.throwIfAborted();
       const messageRelay = await this.createMessageRelay(invocation);
+      await this.awaitBeforeJobCode();
       return new Promise((resolve) => {
       const fullArgs = [...prefixArgs, ...args];
       console.log(`[harness] Executing: ${binary} ${fullArgs.join(' ')}`);

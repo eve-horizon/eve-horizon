@@ -17,12 +17,25 @@
 
 export interface RunnerEgress {
   ensureRunnersForDispatch(projectId: string): Promise<unknown>;
+  runnerEgressStrict?(projectId: string): Promise<boolean>;
 }
 
 let registered: RunnerEgress | null = null;
 
 export function registerRunnerEgress(egress: RunnerEgress | null): void {
   registered = egress;
+}
+
+/**
+ * Whether a project's runner pods are held to its own runner policies under
+ * a strict egress rule (egress.default_deny or egress.allow_hosts). Those
+ * policies select pods by project label, so such a job must not take a warm
+ * pod, which gets the label only when claimed. A profile that cannot be read
+ * counts as strict: a fresh pod costs a few seconds, a late label the job.
+ */
+export async function runnerEgressIsStrict(projectId: string | null | undefined): Promise<boolean> {
+  if (!registered?.runnerEgressStrict || !projectId) return false;
+  return registered.runnerEgressStrict(projectId).catch(() => true);
 }
 
 /** Errors that refuse the job rather than being logged. */

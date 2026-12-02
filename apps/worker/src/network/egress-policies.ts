@@ -212,6 +212,12 @@ export class EgressPolicies {
     return governingSecurityProfile(this.db, { projectId, governing: 'project', rule: ALLOW_HOSTS_RULE });
   }
 
+  /** Whether either runner egress rule is strict for a project (its pods then need their project label from the start). */
+  async runnerEgressStrict(projectId: string): Promise<boolean> {
+    const [profile, allowHosts] = await Promise.all([this.profile(projectId), this.allowHostsProfile(projectId)]);
+    return profile === 'strict' || allowHosts === 'strict';
+  }
+
   /** The profile network.ingress_isolation runs under for a project (stamps honoured). */
   ingressProfile(projectId: string): Promise<SecurityProfile> {
     return governingSecurityProfile(this.db, { projectId, governing: 'project', rule: INGRESS_RULE });

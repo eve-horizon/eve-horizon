@@ -54,6 +54,11 @@ describe('Claude-family adapter base URL passthrough', () => {
     expect(options.env?.ANTHROPIC_BASE_URL).toBe('http://bridge.local/v1');
   });
 
+  it.each([['claude', claudeAdapter], ['mclaude', mclaudeAdapter]] as const)('%s runs Claude Code without its non-essential traffic', async (harness, adapter) => {
+    const options = await adapter.buildOptions(buildContext({ harness }));
+    expect(options.env?.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe('1');
+  });
+
   it('zai talks to Z.ai, whatever ANTHROPIC_BASE_URL or Z_AI_BASE_URL say', async () => {
     const options = await zaiAdapter.buildOptions(
       buildContext({
