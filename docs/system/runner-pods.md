@@ -409,13 +409,17 @@ no secrets. Nothing has run in it, and its labels never change.
   another project gets 409. Its job's egress self-check runs as for any job,
   beside the preparation. It takes one job, then ends like any plain pod. One
   not taken within `EVE_RUNNER_SPARE_IDLE_SECONDS` exits.
-- **Replenish.** Each job of a class with spares on starts (in the
-  background, one at a time per project and class in a worker) a spare for
-  its project when the project has fewer than `runner.spares.<class>`
-  untaken spares of the current build and the instance fewer than
-  `runner.spares.max_total` (counting creates in flight; two worker replicas
-  may overshoot by one). Untaken spares of another build are deleted then. A
-  project's next job, a chat turn's follow-up say, then skips the pod start.
+- **Replenish.** When a job of a class with spares on is over and its pod
+  removed, the worker starts (in the background, one at a time per project
+  and class in a worker) a spare for its project when the project has fewer
+  than `runner.spares.<class>` untaken spares of the current build and the
+  instance fewer than `runner.spares.max_total` (counting creates in
+  flight; two worker replicas may overshoot by one). Untaken spares of
+  another build are deleted then. Not earlier: a pod booting beside a job
+  that is starting competes with it for the node's CPU, and on a small
+  runner node that costs the job more than the spare saves the next one. A
+  project's next job, a chat turn's follow-up say, then skips the pod start;
+  the spare boots while the person reads the reply.
 - **Deadline.** `activeDeadlineSeconds` = idle life + a plain pod's
   (`EVE_K8S_ACTIVE_DEADLINE_SECONDS`, default 7200), so a job taking a spare
   has at least a plain pod's time.

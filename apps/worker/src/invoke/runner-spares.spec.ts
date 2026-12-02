@@ -67,8 +67,10 @@ beforeEach(() => {
     if (url.endsWith('/health')) return new Response('{}', { status: 200 });
     if (url.endsWith('/runner/submit')) {
       submitted.push({ url, key: init?.headers?.['x-eve-runner-key'] ?? '' });
+      // The pod that ran the job ends; other spares stay as they were.
       kube.phase = 'Succeeded';
-      for (const pod of kube.standing) pod.status = { ...pod.status, phase: 'Succeeded' };
+      const host = new URL(url).hostname;
+      for (const pod of kube.standing) if (pod.status?.podIP === host) pod.status = { ...pod.status, phase: 'Succeeded' };
       return new Response('{"accepted":true}', { status: 202 });
     }
     throw new Error(`unexpected fetch ${url}`);
@@ -102,6 +104,30 @@ describe('spare runner pods', () => {
     expect(jobPodsCreated()).toEqual([]);
     expect(timings).toEqual([expect.objectContaining({ backend: 'spare', warm: true })]);
     await vi.waitFor(() => expect(sparesCreated()).toHaveLength(1));
+  });
+
+  it("starts the next spare only once the job's pod is gone, never beside a starting job", async () => {
+    // A pod booting beside a job that is starting competes with it for the
+    // node's CPU: on a two-vCPU runner node that cost each turn about 3 s.
+    const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+    const original = fetchMock.getMockImplementation()!;
+    const sparesAtSubmit: number[] = [];
+    fetchMock.mockImplementation(async (url: string, init?: unknown) => {
+      if (url.endsWith('/runner/submit')) sparesAtSubmit.push(sparesCreated().length);
+      return original(url, init);
+    });
+    for (const standing of [[sparePod('eve-spare-chat-a', { ip: '10.4.0.7' })], []]) {
+      kube = new FakeRunnerKube(); kube.pools = { 'eve-runner-chat': 0 }; setRunnerKube(kube); submitted = [];
+      kube.standing = standing;
+      expect((await run()).success).toBe(true);
+      await vi.waitFor(() => expect(sparesCreated()).toHaveLength(1));
+      const jobPod = standing[0]?.metadata.name ?? jobPodsCreated()[0].metadata.name;
+      const removed = kube.calls.findIndex((c) => c[0] === 'delete Pod' && c[2] === jobPod);
+      const spareCreated = kube.calls.findIndex((c) => c[0] === 'create Pod' && c[2] === sparesCreated()[0].metadata.name);
+      expect(removed).toBeGreaterThanOrEqual(0);
+      expect(spareCreated).toBeGreaterThan(removed);
+    }
+    expect(sparesAtSubmit).toEqual([0, 0]);
   });
 
   it('creates the next spare with the project label from birth, its key hash and its project, and no job', async () => {
