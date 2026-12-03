@@ -69,6 +69,9 @@ function service(): PipelineExpanderService {
     }),
     addDependency: vi.fn(async () => undefined),
   };
+  // The run's writes share one transaction; here they go to the mocks above.
+  internals.inWriteTransaction = (work: (stores: unknown) => Promise<unknown>) =>
+    work({ jobs: internals.jobs, runs: internals.runs });
   return svc;
 }
 
