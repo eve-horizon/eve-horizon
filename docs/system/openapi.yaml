@@ -12078,6 +12078,230 @@ paths:
       security: *a120
       summary: Dry-run app-link consumer manifest references against current grants
       tags: *a121
+  /projects/{project_id}/envs/{env}/app-users/links:
+    post:
+      operationId: AppUsersController_mintLink
+      parameters:
+        - name: project_id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: env
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AppUserLinkRequest"
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppUserLinkResponse"
+      security: &a122
+        - bearer: []
+      summary: Mint an app user's sign-in link (the environment's own service only)
+      tags: &a123
+        - app-users
+  /projects/{project_id}/envs/{env}/app-sessions:
+    post:
+      operationId: AppUsersController_exchange
+      parameters:
+        - name: project_id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: env
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AppSessionExchangeRequest"
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppSessionExchangeResponse"
+      security: *a122
+      summary: Exchange a sign-in link's one-time code for an app session
+      tags: *a123
+  /projects/{project_id}/envs/{env}/app-sessions/resolve:
+    post:
+      operationId: AppUsersController_resolve
+      parameters:
+        - name: project_id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: env
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AppSessionRequest"
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppSessionResolveResponse"
+      security: *a122
+      summary: Who an app session belongs to; slides its expiry
+      tags: *a123
+  /projects/{project_id}/envs/{env}/app-sessions/end:
+    post:
+      operationId: AppUsersController_end
+      parameters:
+        - name: project_id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: env
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AppSessionRequest"
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppSessionEndResponse"
+      security: *a122
+      summary: End an app session
+      tags: *a123
+  /projects/{project_id}/envs/{env}/app-users:
+    get:
+      operationId: AppUsersController_list
+      parameters:
+        - name: project_id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: env
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppUserListResponse"
+      security: *a122
+      summary: List an environment's app users
+      tags: *a123
+  /projects/{project_id}/envs/{env}/app-users/{app_user_id}:
+    get:
+      operationId: AppUsersController_show
+      parameters:
+        - name: project_id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: env
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: app_user_id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppUser"
+      security: *a122
+      summary: Show an app user
+      tags: *a123
+    delete:
+      operationId: AppUsersController_remove
+      parameters:
+        - name: project_id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: env
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: app_user_id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppUser"
+      security: *a122
+      summary: "Remove an app user: its sessions, links and codes go at once"
+      tags: *a123
+  /internal/app-users/links/inspect:
+    post:
+      operationId: AppUsersInternalController_inspect
+      parameters: []
+      responses:
+        "200":
+          description: ""
+      summary: Inspect an app user's sign-in link for the confirmation page (never
+        consumes)
+      tags: &a124
+        - internal
+  /internal/app-users/links/confirm:
+    post:
+      operationId: AppUsersInternalController_confirm
+      parameters: []
+      responses:
+        "200":
+          description: ""
+      summary: "Confirm an app user's sign-in link: returns the callback URL and a
+        one-time code"
+      tags: *a124
 info:
   title: Eve Horizon API
   description: Job orchestration API
@@ -12567,7 +12791,7 @@ components:
               type: array
               items:
                 type: string
-              default: &a122 []
+              default: &a125 []
           additionalProperties: false
           nullable: true
       required:
@@ -12632,7 +12856,7 @@ components:
               type: array
               items:
                 type: string
-              default: *a122
+              default: *a125
             org_access:
               type: object
               properties:
@@ -30736,4 +30960,199 @@ components:
       required:
         - valid
         - diagnostics
+      additionalProperties: false
+    AppUserLinkRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+        origin:
+          type: string
+          format: uri
+          maxLength: 2048
+        create:
+          type: boolean
+          default: true
+        state:
+          type: string
+          maxLength: 8192
+      required:
+        - email
+        - origin
+      additionalProperties: false
+    AppUserLinkResponse:
+      type: object
+      properties:
+        link:
+          type: string
+        expires_at:
+          type: string
+        known:
+          type: boolean
+        app_user_id:
+          type: string
+          nullable: true
+      required:
+        - link
+        - expires_at
+        - known
+        - app_user_id
+      additionalProperties: false
+    AppSessionExchangeRequest:
+      type: object
+      properties:
+        code:
+          type: string
+          minLength: 16
+          maxLength: 256
+      required:
+        - code
+      additionalProperties: false
+    AppSessionExchangeResponse:
+      type: object
+      properties:
+        session:
+          type: string
+        expires_at:
+          type: string
+        app_user:
+          type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - app_user
+            id:
+              type: string
+            email:
+              type: string
+          required:
+            - kind
+            - id
+            - email
+          additionalProperties: false
+        state:
+          type: string
+          nullable: true
+      required:
+        - session
+        - expires_at
+        - app_user
+        - state
+      additionalProperties: false
+    AppSessionRequest:
+      type: object
+      properties:
+        session:
+          type: string
+          minLength: 16
+          maxLength: 256
+      required:
+        - session
+      additionalProperties: false
+    AppSessionResolveResponse:
+      type: object
+      properties:
+        expires_at:
+          type: string
+        app_user:
+          type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - app_user
+            id:
+              type: string
+            email:
+              type: string
+          required:
+            - kind
+            - id
+            - email
+          additionalProperties: false
+      required:
+        - expires_at
+        - app_user
+      additionalProperties: false
+    AppSessionEndResponse:
+      type: object
+      properties:
+        ended:
+          type: boolean
+      required:
+        - ended
+      additionalProperties: false
+    AppUserListResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              project_id:
+                type: string
+              env_name:
+                type: string
+              email:
+                type: string
+              created_at:
+                type: string
+              last_sign_in_at:
+                type: string
+                nullable: true
+            required:
+              - id
+              - project_id
+              - env_name
+              - email
+              - created_at
+              - last_sign_in_at
+            additionalProperties: false
+        pagination:
+          type: object
+          properties:
+            limit:
+              type: integer
+            offset:
+              type: integer
+            total:
+              type: integer
+          required:
+            - limit
+            - offset
+            - total
+          additionalProperties: false
+      required:
+        - data
+        - pagination
+      additionalProperties: false
+    AppUser:
+      type: object
+      properties:
+        id:
+          type: string
+        project_id:
+          type: string
+        env_name:
+          type: string
+        email:
+          type: string
+        created_at:
+          type: string
+        last_sign_in_at:
+          type: string
+          nullable: true
+      required:
+        - id
+        - project_id
+        - env_name
+        - email
+        - created_at
+        - last_sign_in_at
       additionalProperties: false
