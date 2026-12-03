@@ -21,3 +21,14 @@ patchesStrategicMerge:
   - supabase-auth-autoconfirm.patch.yaml
   - gateway-simulate.patch.yaml
   - minio-console.patch.yaml
+# The base puts the image registry in eve-system; locally it lives in eve,
+# where the worker looks for it (worker-registry.patch.yaml) and nothing
+# creates eve-system.
+patches:
+  - target:
+      namespace: eve-system
+      name: eve-registry.*
+    patch: |-
+      - op: replace
+        path: /metadata/namespace
+        value: eve
