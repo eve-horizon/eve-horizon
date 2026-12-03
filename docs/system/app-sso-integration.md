@@ -79,14 +79,14 @@ function App() {
 2. If no cached token -- probes SSO broker `/session?project_id=<project>` with
    credentials (the SSO's own host-only session cookie; apps can only see the
    `eve_sso` hint)
-3. If SSO session exists -- gets fresh Eve RS256 token, caches in `sessionStorage`
+3. If SSO session exists -- gets a fresh app audience token (below), caches in `sessionStorage`
 4. If no SSO session -- shows login form (SSO redirect or token paste)
 5. All API requests include `Authorization: Bearer <token>` header
 
-### App Audience Tokens (Strict Instance Profile)
+### App Audience Tokens
 
-Under the `strict` instance [security profile](./security-profiles.md),
-`/session` serves an app only from one of its own project's hosts (default
+Whatever the instance [security profile](./security-profiles.md), `/session`
+serves an app only from one of its own project's hosts (default
 environment hosts, ingress aliases, verified custom domains, manifest
 `allowed_redirect_origins`), only for a person the app's access policy
 admits, and returns an **app audience token** instead of the platform token:
@@ -111,10 +111,8 @@ await fetch(`${process.env.EVE_API_URL}/auth/me`, {
 });
 ```
 
-Apps on an older SDK find no identity in an app audience token and must
-upgrade before the instance moves to `strict`. Under `audit` apps get the
-platform token as before, and the security report lists each app that would
-get an audience token.
+Only the Eve dashboard gets a platform token from `/session`. Apps on an
+SDK older than app audience tokens find no identity in one and must upgrade.
 
 ### Auto-Injected Environment Variables
 
@@ -415,3 +413,130 @@ function InviteMembers() {
   }
 }
 ```
+
+## App Users (No Org)
+
+A public product often needs customers who sign up on its own site, use that
+one app and belong to no org. These are **app users**. They are separate from
+Eve users:
+
+- An app user belongs to one environment of one project, keyed by email
+  address. Preview and production keep separate app users.
+- An app user never holds an Eve token and can never act on the platform. The
+  app keeps an opaque session in its own first-party cookie and asks Eve, with
+  its service token, who is signed in.
+- The app sends the sign-in email itself. Eve makes the link, shows the
+  confirmation page and keeps the session.
+
+The same app can admit org members through the SSO, as above, and app users
+through their own path.
+
+### Turn it on
+
+```yaml
+x-eve:
+  auth:
+    app_users:
+      enabled: true
+      callback_path: /auth/eve/callback   # required when enabled
+      max: 5000              # optional ceiling on app users per environment
+      link_ttl_minutes: 60   # 5 to 1440
+      session_days: 30       # 1 to 90, sliding
+services:
+  api:
+    x-eve:
+      permissions: [app_users:write]
+```
+
+Only the service that holds `app_users:write` mints links and handles
+sessions, and only for its own environment. Without `app_users.enabled`,
+every app-user route answers 404.
+
+### The flow
+
+1. **Link.** The app's backend asks for a sign-in link for an address, naming
+   the origin the person is on. The origin must be one of the environment's
+   own hosts: default hosts, aliases or verified custom domains. Eve adds the
+   manifest's `callback_path`. The app sends the link in its own email.
+2. **Confirm.** The link opens Eve's confirmation page, which shows the
+   whole address and one button. Opening the page uses nothing up, so mail
+   scanners cannot spend the link. The button enrols the address if it is new
+   and posts a one-time code (valid 60 seconds) to the app's callback in a
+   form POST.
+3. **Exchange.** The app's callback checks that the POST came from Eve's SSO
+   (its `Origin`), exchanges the code for a session, sets the cookie and
+   redirects.
+4. **Use.** On each request the app resolves the cookie's session through
+   Eve. Each use extends the session to `session_days` from then.
+5. **Sign out.** The app ends the session and clears the cookie.
+
+With `@eve-horizon/auth`:
+
+```typescript
+import { eveAppSessions, EveAppSessionError } from '@eve-horizon/auth';
+
+const sessions = eveAppSessions();
+
+// Sign-up or sign-in form (limit it by client as well)
+const { link } = await sessions.link({ email, origin: 'https://app.example.com', state });
+await sendEmail(email, link);
+
+// POST /auth/eve/callback
+const { setCookie, user, state } = await sessions.callback({
+  method: req.method,
+  origin: req.headers.origin,
+  body: rawFormBody,
+});
+res.writeHead(303, { Location: '/', 'Set-Cookie': setCookie, 'Referrer-Policy': 'no-referrer' });
+
+// Any request
+const session = await sessions.current(req.headers.cookie); // null when signed out
+
+// POST /signout (check Origin is the app's own first)
+const { setCookie: cleared } = await sessions.end(req.headers.cookie);
+```
+
+Apps on the cluster's shared domain are one site with each other, so
+`SameSite=Lax` does not keep another app's pages from posting to yours: check
+`Origin` on every route that changes something, not only sign-out. A custom
+domain is its own site.
+
+`state` (up to 8,192 characters) is opaque to Eve. It is stored with the link and handed back once at
+the exchange, never in a URL. `create: false` on `link` gives a link only to
+an address that is already an app user; otherwise 404 and nothing is
+written. See [the SDK reference](./eve-auth-sdk.md#app-users) for every
+option.
+
+### Limits
+
+- 5 links per address per environment in 15 minutes, and 500 per environment
+  per hour for addresses that are not app users yet, so a flood of new
+  addresses never locks out existing customers. Past either, 429 with
+  `Retry-After`.
+- `max`, when set, is checked when a new address confirms.
+
+### API
+
+Each route takes the environment's service token. The list, show and delete
+routes also take an owner or admin of the project or its org
+(`app_users:read`, `app_users:write`). Deleting an environment removes its
+app users.
+
+| Route | What it does |
+|---|---|
+| `POST /projects/{id}/envs/{env}/app-users/links` | Mint a sign-in link: `{ email, origin, create?, state? }` |
+| `POST /projects/{id}/envs/{env}/app-sessions` | Exchange a code: `{ code }` |
+| `POST /projects/{id}/envs/{env}/app-sessions/resolve` | Who is signed in: `{ session }` |
+| `POST /projects/{id}/envs/{env}/app-sessions/end` | Sign out: `{ session }` |
+| `GET /projects/{id}/envs/{env}/app-users?email=` | List |
+| `GET /projects/{id}/envs/{env}/app-users/{app_user_id}` | Show one |
+| `DELETE /projects/{id}/envs/{env}/app-users/{app_user_id}` | Remove: sessions, links and codes end at once |
+
+The CLI gives `eve project app-users list|show|remove --env <env>`.
+
+### Audit
+
+Events on the project carry the app user's id and environment, never the
+address: `auth.app_user.link_minted`, `auth.app_user.enrolled`,
+`auth.app_user.signed_in`, `auth.app_user.signed_out` and
+`auth.app_user.removed`.

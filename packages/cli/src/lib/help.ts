@@ -211,6 +211,24 @@ export const HELP: Record<string, CommandHelp> = {
           'eve project members remove user_abc --project proj_xxx',
         ],
       },
+      'app-users': {
+        description: 'Manage app users: people signed up to one environment of the app by email link, outside any org',
+        usage: 'eve project app-users [list|show|remove] --env <env> [options]',
+        options: [
+          '--env <env>          Environment (required: each keeps its own app users)',
+          '--project <id>       Project ID (uses profile default)',
+          '--email <email>      list: only this address',
+          '--limit <n>          list: page size (default 50, max 200)',
+          '--offset <n>         list: skip this many',
+          '--json               Machine-readable JSON output',
+        ],
+        examples: [
+          'eve project app-users list --env production',
+          'eve project app-users list --env production --email ada@example.com',
+          'eve project app-users show apu_xxx --env production',
+          'eve project app-users remove apu_xxx --env production',
+        ],
+      },
       'auth-context': {
         description: 'Show resolved app auth context for a project (redirect allowlist, org access, domain signup). Project admins see the full domain_signup domain list; other callers see a hidden bool.',
         usage: 'eve project auth-context <project_id> [--json]',

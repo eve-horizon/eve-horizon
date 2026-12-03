@@ -11,6 +11,7 @@ import { ZodValidationPipe } from '../pipes/zod-validation.pipe.js';
 import { CurrentUser } from '../common/request-decorators.js';
 import type { AuthUser } from '../auth/auth.types.js';
 import { IntegrationsService, OAUTH_NO_AUTH_USER } from './integrations.service.js';
+import { ChecksOwnCaller } from '../auth/permission.decorator.js';
 
 /**
  * Finishing an OAuth install: the provider's public callback stored the
@@ -29,6 +30,7 @@ export class OAuthCompleteController {
   @ApiParam({ name: 'provider', description: 'slack or google-drive' })
   @ApiBody({ schema: zodSchemaToOpenApi(OAuthCompleteRequestSchema, 'OAuthCompleteRequest') })
   @ApiOkResponse({ schema: zodSchemaToOpenApi(OAuthCompleteResponseSchema, 'OAuthCompleteResponse') })
+  @ChecksOwnCaller()
   async complete(
     @Param('provider') provider: string,
     @Body(new ZodValidationPipe(OAuthCompleteRequestSchema)) body: OAuthCompleteRequest,

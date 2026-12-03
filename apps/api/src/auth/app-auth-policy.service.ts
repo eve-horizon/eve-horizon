@@ -113,7 +113,7 @@ export class AppAuthPolicyService {
     allowedOrgIds: string[],
     allowedRedirectOrigins: string[] = [],
   ) {
-    const { org_access: orgAccess, allowed_redirect_origins: _explicit, ...publicAuth } = auth;
+    const { org_access: orgAccess, allowed_redirect_origins: _explicit, app_users: _appUsers, ...publicAuth } = auth;
     return {
       ...publicAuth,
       org_access: {

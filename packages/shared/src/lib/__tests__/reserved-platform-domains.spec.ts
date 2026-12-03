@@ -19,6 +19,7 @@ describe('getReservedPlatformDomains', () => {
     expect(getReservedPlatformDomains(platform).sort()).toEqual([
       'api.example.com',
       'auth.example.com',
+      'dashboard.example.com',
       'eve-api.eve.svc.cluster.local',
       'ingress.example.com',
       'registry.example.com',
@@ -31,6 +32,15 @@ describe('getReservedPlatformDomains', () => {
       EVE_RESERVED_DOMAINS: ' Example.COM., *.ops.example.net ,, ',
     });
     expect(reserved.sort()).toEqual(['example.com', 'ops.example.net']);
+  });
+
+  it('reserves the dashboard host: EVE_DASHBOARD_URL, else the SSO host with sso. read as dashboard.', () => {
+    expect(getReservedPlatformDomains({ EVE_DASHBOARD_URL: 'https://console.example.org/app' })).toEqual(['console.example.org']);
+    expect(getReservedPlatformDomains({ EVE_SSO_URL: 'https://sso.eve.example.net' }).sort()).toEqual([
+      'dashboard.eve.example.net',
+      'sso.eve.example.net',
+    ]);
+    expect(getReservedPlatformDomains({ EVE_SSO_URL: 'https://login.example.net' })).toEqual(['login.example.net']);
   });
 
   it('ignores unset and unparseable values', () => {

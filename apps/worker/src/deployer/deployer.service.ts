@@ -39,6 +39,7 @@ import {
   isPlatformDomainHostname,
   findReservedPlatformDomain,
   getReservedPlatformDomains,
+  isReservedAlias,
   generateCustomDomainId,
   getServiceObjectStoreBuckets,
   getServiceObjectStoreIsolation,
@@ -465,6 +466,12 @@ export class DeployerService {
     const desiredBoundAliases = new Set<string>();
     const newlyBoundAliases = new Set<string>();
     for (const candidate of renderResult.aliasIngresses) {
+      // A claim made before the alias was reserved stays on record but is
+      // never served: the name belongs to a platform host.
+      if (isReservedAlias(candidate.alias)) {
+        this.logger.warn(`Skipping vanity ingress ${candidate.alias}: the name is reserved for the platform`);
+        continue;
+      }
       const existingAlias = await this.ingressAliases.findByAlias(candidate.alias);
       const bound = await this.ingressAliases.bindToEnvironment(
         candidate.alias,

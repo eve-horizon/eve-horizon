@@ -52,3 +52,22 @@ export type WrapConsumeResponse =
       org_id: string | null;
     }
   | { status: 'expired' | 'already_consumed' | 'unknown' };
+
+export type AppUserLinkInspectResponse =
+  | {
+      found: true;
+      kind: 'app_user';
+      project_id: string;
+      env_name: string;
+      email: string;
+      destination_host: string;
+      expires_at: string;
+      expired: boolean;
+      consumed: boolean;
+      get_count: number;
+    }
+  | { found: false };
+
+export type AppUserLinkConfirmResponse =
+  | { status: 'ok'; project_id: string; callback_url: string; code: string }
+  | { status: 'expired' | 'already_consumed' | 'unknown' | 'full' };

@@ -1,5 +1,10 @@
 import type { Db } from '../client.js';
 
+/**
+ * The kinds this module creates and consumes. App-user wraps ('app_user')
+ * live in the same table but are handled only by app-users.ts: every query
+ * here leaves them alone.
+ */
 export type MagicLinkWrapKind = 'magic_link' | 'invite';
 
 export interface MagicLinkWrap {
@@ -95,7 +100,7 @@ export function magicLinkWrapQueries(db: Db) {
       }>>`
         UPDATE magic_link_wraps
         SET get_count = get_count + 1, last_get_at = now()
-        WHERE id = ${id}
+        WHERE id = ${id} AND kind <> 'app_user'
         RETURNING kind, project_id, org_id, redirect_to, expires_at, consumed_at, get_count
       `;
       const row = rows[0];
@@ -133,6 +138,7 @@ export function magicLinkWrapQueries(db: Db) {
         UPDATE magic_link_wraps
         SET consumed_at = now()
         WHERE id = ${id}
+          AND kind <> 'app_user'
           AND consumed_at IS NULL
           AND expires_at > now()
         RETURNING gotrue_action_link, project_id, org_id, email_hash, kind, get_count, created_at
@@ -156,7 +162,7 @@ export function magicLinkWrapQueries(db: Db) {
           expires_at <= now() AS expired,
           consumed_at IS NOT NULL AS consumed
         FROM magic_link_wraps
-        WHERE id = ${id}
+        WHERE id = ${id} AND kind <> 'app_user'
       `;
       const probe = classify[0];
       if (!probe) return { status: 'unknown' };
@@ -181,7 +187,7 @@ export function magicLinkWrapQueries(db: Db) {
 
     async findById(id: string): Promise<MagicLinkWrap | null> {
       const [row] = await db<MagicLinkWrap[]>`
-        SELECT * FROM magic_link_wraps WHERE id = ${id}
+        SELECT * FROM magic_link_wraps WHERE id = ${id} AND kind <> 'app_user'
       `;
       return row ?? null;
     },

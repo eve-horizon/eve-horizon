@@ -6,6 +6,7 @@ export * from './attempt.js';
 export * from './common.js';
 export * from './access-scope.js';
 export * from './auth.js';
+export * from './app-users.js';
 export * from './harnesses.js';
 export * from './secret.js';
 export * from './environment.js';

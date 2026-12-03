@@ -10,6 +10,7 @@ import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger'
 import { EmailDeliveryService, type EmailDeliveryEventDto } from './email-delivery.service.js';
 import { CurrentUser } from '../common/request-decorators.js';
 import type { AuthUser } from '../auth/auth.types.js';
+import { ChecksOwnCaller } from '../auth/permission.decorator.js';
 
 @ApiTags('admin')
 @ApiBearerAuth()
@@ -24,6 +25,7 @@ export class EmailDeliveryAdminController {
   @ApiQuery({ name: 'recipient', required: false, type: String })
   @ApiQuery({ name: 'event_type', required: false, type: String })
   @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ChecksOwnCaller()
   async listBounces(
     @CurrentUser() caller: AuthUser | undefined,
     @Query('recipient') recipient?: string,

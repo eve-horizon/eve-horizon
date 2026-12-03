@@ -67,6 +67,7 @@ export * from './environment-cost-snapshots.js';
 export * from './cloud-cost-snapshots.js';
 export * from './email-delivery-events.js';
 export * from './magic-link-wraps.js';
+export * from './app-users.js';
 export * from './app-link-grants.js';
 export * from './app-link-subscriptions.js';
 export * from './app-link-event-deliveries.js';

@@ -1296,6 +1296,15 @@ Eve uses a unified permission model for API access.
 - `GET /auth/permissions` returns the full permission catalog.
 - `GET /auth/me` includes the current user's effective permissions.
 - Job tokens carry a limited `permissions` list scoped to the project/job.
+- Creating an org (`orgs:create`) is for system admins only. A person with no
+  org gets nothing from the member baseline that reaches past their own
+  account.
+- `app_users:read` and `app_users:write` come with the org owner and admin
+  roles, and with a service whose manifest lists them. They never go into a
+  job token.
+- Every controller route declares how its caller is checked: `@Public`, a
+  `@RequirePermission` rule or `@ChecksOwnCaller` (a route that checks its
+  caller in its own code). A test fails the build for a route with none.
 
 ### Resolution context
 
@@ -1530,6 +1539,9 @@ In this configuration:
 ## App Integration
 
 For adding SSO login to Eve-compatible apps, see [App SSO Integration](./app-sso-integration.md).
+For customers who belong to no org, see [App users](./app-sso-integration.md#app-users-no-org):
+they are not Eve users, hold no Eve token, and exist only in one environment
+of one project.
 
 Shared packages:
 - `@eve-horizon/auth` -- Backend middleware (Express): token verification, org membership check, auth config endpoint

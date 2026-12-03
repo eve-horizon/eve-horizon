@@ -39,6 +39,7 @@ import {
   type AccessBindingScope,
   AccessRoleListResponseSchema,
   AccessBindingListResponseSchema,
+  isSystemAdminOnlyPermission,
 } from '@eve/shared';
 import { ZodValidationPipe } from '../pipes/zod-validation.pipe.js';
 import { RequirePermission } from './permission.decorator.js';
@@ -390,10 +391,10 @@ export class AccessRolesController {
   }
 
   private blockSystemPermissions(permissions: string[], user: AuthUser): void {
-    const systemPerms = permissions.filter((p) => p.startsWith('system:'));
+    const systemPerms = permissions.filter((p) => isSystemAdminOnlyPermission(p));
     if (systemPerms.length > 0 && !user.is_admin) {
       throw new ForbiddenException(
-        'Only system admins can create roles containing system:* permissions',
+        `Only system admins can create roles containing ${systemPerms.join(', ')}`,
       );
     }
   }

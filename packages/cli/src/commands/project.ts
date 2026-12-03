@@ -5,7 +5,7 @@ import { loadRepoProfiles, resolveContextForProfile } from '../lib/context';
 import { loadCredentials } from '../lib/config';
 import { requestJson, requestRaw } from '../lib/client';
 import { outputJson } from '../lib/output';
-import { buildQuery, parseSinceValue } from '../lib/format';
+import { buildQuery, parseSinceValue, renderTable } from '../lib/format';
 import { runUnifiedSync } from '../lib/sync-project';
 import { buildCliImage } from '../lib/cli-image-builder';
 import { existsSync, readFileSync } from 'node:fs';
@@ -263,6 +263,9 @@ export async function handleProject(
     case 'status':
       return handleStatus(flags, context, json);
 
+    case 'app-users':
+      return handleAppUsers(positionals, flags, context, json);
+
     case 'auth-context': {
       const projectId = positionals[0]
         ?? (getStringFlag(flags, ['project']) ?? context.projectId);
@@ -367,7 +370,72 @@ export async function handleProject(
     }
 
     default:
-      throw new Error('Usage: eve project <ensure|list|get|spend|update|delete|sync|image|members|bootstrap|status|auth-context>');
+      throw new Error('Usage: eve project <ensure|list|get|spend|update|delete|sync|image|members|app-users|bootstrap|status|auth-context>');
+  }
+}
+
+type AppUserRow = { id: string; env_name: string; email: string; created_at: string; last_sign_in_at: string | null };
+
+/** App users: people signed up to one environment of the project's app, outside any org. */
+async function handleAppUsers(
+  positionals: string[],
+  flags: Record<string, FlagValue>,
+  context: ResolvedContext,
+  json: boolean,
+): Promise<void> {
+  const usage = 'Usage: eve project app-users <list|show|remove> --env <env> [--project <id>]';
+  const action = positionals[0] ?? 'list';
+  const projectId = getStringFlag(flags, ['project']) ?? context.projectId;
+  const envName = getStringFlag(flags, ['env']);
+  if (!projectId) throw new Error('Missing project id. Provide --project or set a profile default.');
+  if (!envName) throw new Error(`${usage}\n--env is required: preview and production keep separate app users.`);
+  const base = `/projects/${encodeURIComponent(projectId)}/envs/${encodeURIComponent(envName)}/app-users`;
+
+  switch (action) {
+    case 'list': {
+      const query = buildQuery({
+        email: getStringFlag(flags, ['email']),
+        limit: getStringFlag(flags, ['limit']),
+        offset: getStringFlag(flags, ['offset']),
+      });
+      const response = await requestJson<{ data: AppUserRow[]; pagination: { total: number } }>(context, `${base}${query}`);
+      if (json) {
+        outputJson(response, true);
+        return;
+      }
+      if (response.data.length === 0) {
+        console.log(`No app users in ${envName}.`);
+        return;
+      }
+      const lines = renderTable(
+        [{ header: 'ID', width: 32 }, { header: 'EMAIL', width: 40 }, { header: 'SIGNED UP', width: 22 }, { header: 'LAST SIGN-IN' }],
+        response.data.map((user) => [user.id, user.email, user.created_at.slice(0, 19), user.last_sign_in_at?.slice(0, 19) ?? '-']),
+      );
+      for (const line of lines) console.log(line);
+      console.log(`\n${response.data.length} of ${response.pagination.total} in ${envName}`);
+      return;
+    }
+    case 'show': {
+      const appUserId = positionals[1];
+      if (!appUserId) throw new Error('Usage: eve project app-users show <app_user_id> --env <env>');
+      const response = await requestJson<AppUserRow>(context, `${base}/${encodeURIComponent(appUserId)}`);
+      outputJson(response, json);
+      return;
+    }
+    case 'remove': {
+      const appUserId = positionals[1];
+      if (!appUserId) throw new Error('Usage: eve project app-users remove <app_user_id> --env <env>');
+      // requestJson throws on a refusal, so a failed removal is never reported as done.
+      const removed = await requestJson<AppUserRow>(context, `${base}/${encodeURIComponent(appUserId)}`, { method: 'DELETE' });
+      outputJson(
+        { ...removed, removed: true },
+        json,
+        `✓ App user ${appUserId} removed from ${envName}: their sessions and unused links end now`,
+      );
+      return;
+    }
+    default:
+      throw new Error(usage);
   }
 }
 

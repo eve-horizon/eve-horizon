@@ -46,12 +46,12 @@ Set automatically when deployed to Eve:
 | `EVE_ORG_ID` | Org membership check |
 | `EVE_SSO_URL` | Auth config discovery |
 | `EVE_PROJECT_ID` | App-scoped org access lookup; the app's own token audience |
-| `EVE_ENV_NAME` | The app's own token audience |
+| `EVE_ENV_NAME` | The app's own token audience; app users |
+| `EVE_SERVICE_TOKEN` | App users (needs `app_users:write` in the service's `x-eve.permissions`) |
 
 ## App audience tokens
 
-When the Eve instance runs the `strict` security profile, the SSO gives an
-app a one-hour token whose `aud` names the app
+The SSO gives an app a one-hour token whose `aud` names the app
 (`eve-app:<EVE_PROJECT_ID>:<EVE_ENV_NAME>`, or `eve-app:<EVE_PROJECT_ID>`)
 and which carries no `orgs` claim. The middleware accepts such a token only
 for the app's own audience, reads the person's orgs from Eve
@@ -59,6 +59,28 @@ for the app's own audience, reads the person's orgs from Eve
 token. To call Eve yourself, add `eveAudienceHeaders(token)` to the request
 headers. App-link tokens (`type: app_link`, `aud: project:<producer>`) skip
 this check and are verified as before.
+
+## App users
+
+For customers who sign up on the app's own site and belong to no Eve org,
+turn on `x-eve.auth.app_users` in the manifest and use `eveAppSessions()`:
+
+```ts
+import { eveAppSessions } from '@eve-horizon/auth';
+
+const sessions = eveAppSessions();
+const { link } = await sessions.link({ email, origin: 'https://app.example.com' });
+// send `link` in your own email
+
+// POST <callback_path>, from Eve's sign-in page
+const { setCookie, user } = await sessions.callback({ method, origin, body });
+
+const session = await sessions.current(cookieHeader); // null when signed out
+const { setCookie: cleared } = await sessions.end(cookieHeader);
+```
+
+An app user never holds an Eve token: the app keeps an opaque session in a
+`__Host-` cookie and asks Eve who is signed in.
 
 ## Docs
 

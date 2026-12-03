@@ -2,18 +2,23 @@ import { buildQuery } from '../urls.js';
 import { escapeHtml, pageChrome } from './chrome.js';
 
 export function wrapExpiredHtml(opts: {
-  kind: 'magic_link' | 'invite' | null;
+  kind: 'magic_link' | 'invite' | 'app_user' | null;
   projectId: string | null;
   redirectTo: string | null;
   appName: string;
+  /** Replaces the description (an app that takes no new sign-ups, say). */
+  message?: string;
 }): string {
   const escapedAppName = escapeHtml(opts.appName);
   const isMagic = opts.kind !== 'invite'; // default to magic-link copy for unknowns
   const heading = isMagic ? "This sign-in link can't be used" : "This invite link can't be used";
-  const description = isMagic
-    ? 'It may have already been used or expired. Request a new sign-in link to continue.'
-    : 'It may have already been used or expired. Ask the person who invited you to send a new invite.';
-  const cta = isMagic && opts.projectId ? `
+  const description = opts.message ?? (opts.kind === 'app_user'
+    ? `It may have already been used or expired. Go back to ${opts.appName} and ask for a new sign-in link.`
+    : isMagic
+      ? 'It may have already been used or expired. Request a new sign-in link to continue.'
+      : 'It may have already been used or expired. Ask the person who invited you to send a new invite.');
+  // An app user asks the app itself for a new link: Eve's sign-in page does not send them.
+  const cta = isMagic && opts.kind !== 'app_user' && opts.projectId ? `
         <a class="btn btn-primary" href="${escapeHtml(
           `/login${buildQuery({ project_id: opts.projectId, redirect_to: opts.redirectTo ?? undefined })}`,
         )}">Request a new sign-in link</a>` : '';

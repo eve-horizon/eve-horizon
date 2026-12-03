@@ -31,6 +31,7 @@ import {
   type MintServicePrincipalTokenResponse,
   ServicePrincipalListResponseSchema,
   ServicePrincipalTokenListResponseSchema,
+  isSystemAdminOnlyPermission,
 } from '@eve/shared';
 import { ZodValidationPipe } from '../pipes/zod-validation.pipe.js';
 import { RequirePermission } from './permission.decorator.js';
@@ -209,10 +210,10 @@ export class ServicePrincipalsController {
       throw new BadRequestException(`Unknown scopes: ${invalidScopes.join(', ')}`);
     }
 
-    // Block system:* permissions unless caller is a system admin
-    const systemScopes = body.scopes.filter((s) => s.startsWith('system:'));
+    // Block system:* and orgs:create unless the caller is a system admin
+    const systemScopes = body.scopes.filter((s) => isSystemAdminOnlyPermission(s));
     if (systemScopes.length > 0 && !user.is_admin) {
-      throw new BadRequestException('Only system admins can grant system:* scopes');
+      throw new BadRequestException(`Only system admins can grant ${systemScopes.join(', ')}`);
     }
 
     // Mint the JWT
