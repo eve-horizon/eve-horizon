@@ -6,8 +6,9 @@ import * as k8s from '../index.js';
  * 3): under strict an env namespace accepts connections only from the
  * platform's API, the project's own namespaces and runners (any pod), the
  * ingress controller (the pods of services with an ingress, on their
- * ingress port) and its app-link consumers (the producer service's pods, on
- * the link's port); under audit and legacy Eve writes no ingress policy, so
+ * ingress port; cert-manager's HTTP-01 solver pods, on the solver's port)
+ * and its app-link consumers (the producer service's pods, on the link's
+ * port); under audit and legacy Eve writes no ingress policy, so
  * a project's own ingress policies are never widened. And Pod Security
  * `enforce` under strict.
  */
@@ -35,8 +36,8 @@ const byName = (policies: any[], wanted: string) => policies.find((p: any) => p.
 describe('envIngressPolicies', () => {
   it('under strict: eve-ingress over every pod admits only the API, the project\'s own namespaces and its runners', () => {
     const policies = api.envIngressPolicies(NS, 'strict', PEERS, SETTINGS);
-    // The narrower per-service allows first, so a move to strict never refuses their callers.
-    expect(policies.map((p: any) => p.metadata.name)).toEqual(['eve-ingress-svc-api', 'eve-ingress-svc-web', 'eve-ingress']);
+    // The narrower per-service and solver allows first, so a move to strict never refuses their callers.
+    expect(policies.map((p: any) => p.metadata.name)).toEqual(['eve-ingress-svc-api', 'eve-ingress-svc-web', 'eve-ingress-acme', 'eve-ingress']);
     for (const policy of policies) {
       expect(policy.metadata.namespace).toBe(NS);
       expect(policy.metadata.labels).toEqual(EVE_LABELS);
@@ -66,7 +67,7 @@ describe('envIngressPolicies', () => {
     expect(from.some((peer: any) => peer.ipBlock || (peer.namespaceSelector && Object.keys(peer.namespaceSelector).length === 0))).toBe(false);
   });
 
-  it('admits the ingress controller only to the pods of services with an ingress, on their ingress port', () => {
+  it('admits the ingress controller only to the pods of services with an ingress, on their ingress port, and to solver pods', () => {
     const policies = api.envIngressPolicies(NS, 'strict', PEERS, SETTINGS);
     expect(byName(policies, 'eve-ingress-svc-web').spec).toEqual({
       podSelector: { matchLabels: { 'eve.component': 'web' } },
@@ -75,7 +76,26 @@ describe('envIngressPolicies', () => {
     });
     const controllerRules = policies.flatMap((p: any) => p.spec.ingress.filter((rule: any) =>
       (rule.from ?? []).some((peer: any) => JSON.stringify(peer) === JSON.stringify(CONTROLLER))).map(() => p.metadata.name));
-    expect(controllerRules).toEqual(['eve-ingress-svc-web']);
+    expect(controllerRules).toEqual(['eve-ingress-svc-web', 'eve-ingress-acme']);
+  });
+
+  it('admits the ingress controller to cert-manager\'s HTTP-01 solver pods on the solver\'s port, so certificates issue and renew', () => {
+    // The challenge (Let's Encrypt, and cert-manager's self-check before it)
+    // reaches the solver pod only through the ingress controller; eve-ingress
+    // admits no controller and the per-service policies select no solver.
+    const expected = {
+      podSelector: { matchLabels: { 'acme.cert-manager.io/http01-solver': 'true' } },
+      policyTypes: ['Ingress'],
+      ingress: [{ from: [CONTROLLER], ports: [{ protocol: 'TCP', port: 8089 }] }],
+    };
+    expect(api.ACME_HTTP01_SOLVER_PORT).toBe(8089);
+    expect(byName(api.envIngressPolicies(NS, 'strict', PEERS, SETTINGS), 'eve-ingress-acme').spec).toEqual(expected);
+
+    // Whatever the env's routes and links: it selects nothing until cert-manager starts a solver.
+    const bare = api.envIngressPolicies(NS, 'strict', { projectNamespaces: [NS], runnerProjects: [], routes: [], links: [] }, SETTINGS);
+    expect(bare.map((p: any) => p.metadata.name)).toEqual(['eve-ingress-acme', 'eve-ingress']);
+    expect(byName(bare, 'eve-ingress-acme').spec).toEqual(expected);
+    expect(byName(bare, 'eve-ingress-acme').metadata.labels).toEqual(EVE_LABELS);
   });
 
   it('admits app-link consumers and their runners only to the producer service\'s pods, on the link\'s port', () => {
@@ -97,7 +117,7 @@ describe('envIngressPolicies', () => {
       links: [{ service: 'Api_Main', port: null, namespaces: ['eve-acme-portal-prod'], runnerProjects: [] },
         { service: 'api', port: 8080, namespaces: ['eve-acme-portal-staging'], runnerProjects: [] }],
     }, SETTINGS);
-    expect(policies.map((p: any) => p.metadata.name)).toEqual(['eve-ingress-svc-api', 'eve-ingress-svc-api-main', 'eve-ingress']);
+    expect(policies.map((p: any) => p.metadata.name)).toEqual(['eve-ingress-svc-api', 'eve-ingress-svc-api-main', 'eve-ingress-acme', 'eve-ingress']);
     expect(byName(policies, 'eve-ingress-svc-api').spec.ingress).toEqual([
       { from: [CONTROLLER], ports: [{ protocol: 'TCP', port: 8443 }] },
       { from: [{ namespaceSelector: name('eve-acme-portal-staging') }], ports: [{ protocol: 'TCP', port: 8080 }] },

@@ -15,7 +15,13 @@
  *   the label the deployer sets on them): the ingress controller (Traefik)
  *   on the port the service's Ingress routes to, when it has one; and the
  *   env namespaces and runner pods of projects consuming it through app
- *   links (live API grants for this env), on the link's port.
+ *   links (live API grants for this env), on the link's port;
+ * - `eve-ingress-acme`, over cert-manager's HTTP-01 solver pods: the
+ *   ingress controller on the solver's port, so certificates for the env's
+ *   hosts issue and renew. Without it no solver pod is reachable: the
+ *   challenge (Let's Encrypt, and cert-manager's own self-check before it)
+ *   comes through the ingress controller, which no other policy admits to
+ *   them.
  *
  * NetworkPolicies add up: each of these widens, for the pods it selects, a
  * project's own ingress policies. So under `audit` and `legacy` Eve writes
@@ -52,6 +58,17 @@ export const PLATFORM_INGRESS_WORKLOADS: readonly string[] = ['eve-api'];
 export const ENV_INGRESS_POLICY = 'eve-ingress';
 /** Prefix of the per-service policies (`eve-ingress-svc-<service>`). */
 export const ENV_INGRESS_SERVICE_POLICY_PREFIX = 'eve-ingress-svc-';
+/** The policy over cert-manager's HTTP-01 solver pods. */
+export const ENV_INGRESS_ACME_POLICY = 'eve-ingress-acme';
+
+/**
+ * cert-manager's HTTP-01 solver: the label it sets on each solver pod it
+ * starts in the env namespace (one per pending challenge, deleted once the
+ * challenge is done), and the port the pod listens on (cert-manager's fixed
+ * `acmesolver --listen-port`), which its own Service and Ingress route to.
+ */
+export const ACME_HTTP01_SOLVER_POD_LABELS: Readonly<Record<string, string>> = { 'acme.cert-manager.io/http01-solver': 'true' };
+export const ACME_HTTP01_SOLVER_PORT = 8089;
 
 /** Label on every ingress policy Eve writes (value `env`). */
 export const INGRESS_POLICY_LABEL = 'eve.horizon/ingress';
@@ -207,11 +224,23 @@ function servicePolicies(namespace: string, peers: IngressPeers, settings: Ingre
 }
 
 /**
+ * The ingress controller to cert-manager's HTTP-01 solver pods, on the
+ * solver's port only. Written whatever the env's routes: it selects no pod
+ * until cert-manager starts a solver, which it does only for a certificate
+ * the env's Ingresses ask for (the deployer's hosts and custom domains).
+ */
+function acmeSolverPolicy(namespace: string): EnvIngressNetworkPolicy {
+  return policy(ENV_INGRESS_ACME_POLICY, namespace, { matchLabels: { ...ACME_HTTP01_SOLVER_POD_LABELS } }, [
+    { from: [CONTROLLER], ports: [tcp(ACME_HTTP01_SOLVER_PORT)] },
+  ]);
+}
+
+/**
  * The ingress policies an env namespace should hold under a profile, in the
- * order to write them (the per-service allows before `eve-ingress`, so a
- * move to `strict` from an earlier, wider set never refuses their callers).
- * Any other Eve ingress policy there is to be deleted after. Under `audit`
- * and `legacy`, none.
+ * order to write them (the per-service and solver allows before
+ * `eve-ingress`, so a move to `strict` from an earlier, wider set never
+ * refuses their callers). Any other Eve ingress policy there is to be
+ * deleted after. Under `audit` and `legacy`, none.
  */
 export function envIngressPolicies(
   namespace: string,
@@ -222,6 +251,7 @@ export function envIngressPolicies(
   if (profile !== 'strict') return [];
   return [
     ...servicePolicies(namespace, peers, settings),
+    acmeSolverPolicy(namespace),
     policy(ENV_INGRESS_POLICY, namespace, {}, [{ from: everyPodPeers(peers, settings) }]),
   ];
 }
