@@ -206,7 +206,7 @@ export const AppAuthContextOrgAccessSchema = z.object({
 }).strict();
 
 export const AppAuthContextAuthConfigSchema = ProjectAuthConfigSchema.innerType()
-  .omit({ org_access: true, allowed_redirect_origins: true })
+  .omit({ org_access: true, allowed_redirect_origins: true, app_users: true })
   .extend({
     org_access: AppAuthContextOrgAccessSchema.optional(),
     /**

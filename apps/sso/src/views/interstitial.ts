@@ -1,13 +1,40 @@
 import type { ProjectBranding } from '../types.js';
-import { escapeHtml, isHttpsUrl, pageChrome, safeColor } from './chrome.js';
+import { escapeHtml, isHttpsUrl, pageChrome, safeColor, scriptOpen } from './chrome.js';
+
+/**
+ * Holds the button until the page has been visible and in front for a moment,
+ * and again whenever it leaves the front. A page that another site opens under
+ * the person's pointer (the second click of a double-click) cannot take that
+ * click. The script sits right after the button, so it holds the button as
+ * the page loads; without script the button works at once.
+ */
+const ARM_SCRIPT = `(function () {
+  var button = document.getElementById('confirm');
+  var timer = null;
+  function arm() {
+    clearTimeout(timer);
+    button.disabled = true;
+    if (document.visibilityState === 'visible') timer = setTimeout(function () { button.disabled = false; }, 600);
+  }
+  function hold() { clearTimeout(timer); button.disabled = true; }
+  arm();
+  window.addEventListener('focus', arm);
+  window.addEventListener('pageshow', arm);
+  window.addEventListener('blur', hold);
+  document.addEventListener('visibilitychange', function () { document.visibilityState === 'visible' ? arm() : hold(); });
+})();`;
 
 export function renderInterstitialHtml(opts: {
-  kind: 'magic_link' | 'invite';
+  kind: 'magic_link' | 'invite' | 'app_user';
   appName: string;
   destinationHost: string | null;
+  /** An app user's whole address: whoever holds the link already knows it. */
+  email?: string | null;
   wrapToken: string;
   csrfNonce: string;
   branding: ProjectBranding | null;
+  /** The response's CSP nonce, for the script that holds the button. */
+  nonce?: string;
 }): string {
   const escapedAppName = escapeHtml(opts.appName);
   const isInvite = opts.kind === 'invite';
@@ -15,9 +42,12 @@ export function renderInterstitialHtml(opts: {
     ? `Accept invite to ${opts.appName}`
     : `Confirm sign-in to ${opts.appName}`;
   const buttonLabel = isInvite ? 'Accept invite' : 'Sign in';
-  const destinationLine = opts.destinationHost
-    ? `We'll send you to ${escapeHtml(opts.appName)} at <strong>${escapeHtml(opts.destinationHost)}</strong>.`
-    : `We'll send you to ${escapeHtml(opts.appName)}.`;
+  const destination = opts.destinationHost
+    ? `${escapeHtml(opts.appName)} at <strong>${escapeHtml(opts.destinationHost)}</strong>`
+    : escapeHtml(opts.appName);
+  const destinationLine = opts.email
+    ? `You'll be signed in to ${destination} as <strong>${escapeHtml(opts.email)}</strong>. If that is not your address, close this tab.`
+    : `We'll send you to ${destination}.`;
   const helpText = isInvite
     ? 'This invite link can only be used once. If you didn\'t request it, you can close this tab.'
     : 'This sign-in link can only be used once. If you didn\'t request it, you can close this tab.';
@@ -49,6 +79,7 @@ export function renderInterstitialHtml(opts: {
     .btn { width: 100%; padding: 0.75rem 1rem; border: none; border-radius: 8px; font-size: 0.9375rem; font-weight: 500; cursor: pointer; }
     .btn-primary { background: ${primaryColor}; color: ${primaryTextColor}; }
     .btn-primary:hover { opacity: 0.88; }
+    .btn:disabled { opacity: 0.55; cursor: default; }
     .help { color: #525252; font-size: 0.8125rem; line-height: 1.5; margin-top: 1.25rem; }
     .footer { text-align: center; margin-top: 1.5rem; font-size: 0.75rem; color: #525252; }`;
 
@@ -62,8 +93,9 @@ export function renderInterstitialHtml(opts: {
       <p>${destinationLine}</p>
       <form method="POST" action="${escapeHtml(action)}" autocomplete="off">
         <input type="hidden" name="csrf" value="${escapeHtml(opts.csrfNonce)}">
-        <button type="submit" class="btn btn-primary">${escapeHtml(buttonLabel)}</button>
+        <button type="submit" id="confirm" class="btn btn-primary">${escapeHtml(buttonLabel)}</button>
       </form>
+      ${scriptOpen(opts.nonce)}${ARM_SCRIPT}</script>
       <p class="help">${escapeHtml(helpText)}</p>
     </div>
     <div class="footer">Powered by Eve Horizon</div>

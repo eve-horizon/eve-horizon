@@ -7,6 +7,8 @@ import { checkSessionOrigin, fetchAppContext } from './gotrue-client.js';
 // Validating against this regex before hitting the API gives scanners crafting
 // malformed paths a quick 404 and avoids logging arbitrary user input.
 const WRAP_TOKEN_REGEX = /^mlw_[0-9a-z]{26}$/;
+/** An app user's sign-in link: the wrap id and a secret only its hash is stored for. */
+const APP_USER_LINK_TOKEN_REGEX = /^mlw_[0-9a-z]{26}\.[A-Za-z0-9_-]{43}$/;
 
 const LOCAL_HTTP_HOSTNAMES = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1']);
 
@@ -128,47 +130,8 @@ export function isValidWrapToken(token: string): boolean {
   return WRAP_TOKEN_REGEX.test(token);
 }
 
-export async function applyCorsHeaders(req: express.Request, res: express.Response): Promise<boolean> {
-  const origin = req.headers.origin;
-  // Same-origin requests may omit the Origin header. In that case, CORS is not
-  // relevant and we should allow the request to proceed.
-  if (!origin) return true;
-
-  // Cluster-domain origins are always allowed (no project context needed).
-  let parsed: URL | null = null;
-  try {
-    parsed = new URL(origin);
-  } catch {
-    res.status(403).json({ error: 'Origin not allowed' });
-    return false;
-  }
-
-  if (isClusterDomainHost(parsed.hostname)) {
-    setCorsHeaders(res, origin);
-    return true;
-  }
-
-  // Non-cluster origins must declare their project context so the SSO can
-  // consult the project-scoped allowlist. Without a project, we cannot trust
-  // any external origin.
-  const projectId = (req.query.project_id as string) || '';
-  if (!projectId) {
-    res.status(403).json({ error: 'Origin not allowed (project_id required for cross-domain requests)' });
-    return false;
-  }
-
-  const context = await fetchAppContext(projectId);
-  const allowedOrigins = context?.auth?.allowed_redirect_origins ?? [];
-  if (!isAllowedOrigin(origin, { allowedOrigins })) {
-    console.warn(
-      `[cors] Rejected origin=${origin} (project_id=${projectId}, allowed=${allowedOrigins.join(',') || 'none'})`,
-    );
-    res.status(403).json({ error: 'Origin not allowed' });
-    return false;
-  }
-
-  setCorsHeaders(res, origin);
-  return true;
+export function isAppUserLinkToken(token: string): boolean {
+  return APP_USER_LINK_TOKEN_REGEX.test(token);
 }
 
 function setCorsHeaders(res: express.Response, origin: string): void {
@@ -180,12 +143,10 @@ function setCorsHeaders(res: express.Response, origin: string): void {
 }
 
 /**
- * Admit a /session or /logout request by its Origin. The Eve API decides
- * under the instance security profile: under `strict` only the origins it
- * allows are served (the dashboard, or a host of the named app); under
- * `legacy` and `audit` the older rules above apply, and the API records what
- * `strict` would refuse. Answers 403 or 503 itself and returns false when the
- * request may not go on.
+ * Admit a /session or /logout request by its Origin. The Eve API decides,
+ * whatever the instance security profile: only the origins it allows are
+ * served (the dashboard, or a host of the named app). Answers 403 or 503
+ * itself and returns false when the request may not go on.
  */
 export async function admitSessionOrigin(
   req: express.Request,
@@ -201,9 +162,8 @@ export async function admitSessionOrigin(
     res.status(503).json({ error: 'Sign-in service unavailable' });
     return false;
   }
-  if (decision.profile !== 'strict') {
-    return applyCorsHeaders(req, res);
-  }
+  // The API's rules hold whatever the instance profile: an app origin the
+  // project does not own never reaches a session.
   if (!decision.allowed || !origin) {
     res.status(403).json({ error: 'Origin not allowed' });
     return false;

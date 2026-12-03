@@ -11,6 +11,7 @@ import { ZodValidationPipe } from '../pipes/zod-validation.pipe.js';
 import { IntegrationsService } from './integrations.service.js';
 import { CurrentUser } from '../common/request-decorators.js';
 import type { AuthUser } from '../auth/auth.types.js';
+import { ChecksOwnCaller } from '../auth/permission.decorator.js';
 
 @ApiTags('identity')
 @ApiBearerAuth()
@@ -26,6 +27,7 @@ export class IdentityLinkController {
     description: 'Link token with instructions',
     schema: zodSchemaToOpenApi(IdentityLinkTokenResponseSchema, 'IdentityLinkTokenResponse'),
   })
+  @ChecksOwnCaller()
   async generateLinkToken(
     @CurrentUser() caller: AuthUser | undefined,
     @Body(new ZodValidationPipe(IdentityLinkTokenRequestSchema)) body: IdentityLinkTokenRequest,

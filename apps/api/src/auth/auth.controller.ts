@@ -49,7 +49,7 @@ import { zodSchemaToOpenApi } from '../openapi.js';
 import { ZodValidationPipe } from '../pipes/zod-validation.pipe.js';
 import { AcceptsAppAudience, Public } from './auth.decorator.js';
 import { APP_AUDIENCE_HEADER } from './app-audience.js';
-import { ScopeNarrowed } from './permission.decorator.js';
+import { ScopeNarrowed, ChecksOwnCaller } from './permission.decorator.js';
 import { AuthService } from './auth.service.js';
 import { RbacService } from './rbac.service.js';
 import { permissionMatrix, expandPermissions } from './permissions.js';
@@ -326,6 +326,7 @@ export class AuthController {
   @ApiOperation({ summary: 'Register a GitHub SSH public key' })
   @ApiBody({ schema: zodSchemaToOpenApi(AuthIdentityRequestSchema, 'AuthIdentityRequest') })
   @ApiOkResponse({ schema: zodSchemaToOpenApi(AuthIdentityResponseSchema, 'AuthIdentityResponse') })
+  @ChecksOwnCaller()
   async registerIdentity(
     @Body(new ZodValidationPipe(AuthIdentityRequestSchema)) body: AuthIdentityRequest,
     @CurrentUser() caller: AuthUser | undefined,
@@ -355,6 +356,7 @@ export class AuthController {
   @ApiOperation({ summary: 'Mint a user token (admin only)' })
   @ApiBody({ schema: zodSchemaToOpenApi(AuthMintRequestSchema, 'AuthMintRequest') })
   @ApiOkResponse({ schema: zodSchemaToOpenApi(AuthMintResponseSchema, 'AuthMintResponse') })
+  @ChecksOwnCaller()
   async mint(
     @Body(new ZodValidationPipe(AuthMintRequestSchema)) body: AuthMintRequest,
     @CurrentUser() caller: AuthUser | undefined,
@@ -441,6 +443,7 @@ export class AuthController {
     description: 'Admin app auth context',
     schema: zodSchemaToOpenApi(AppAuthContextAdminResponseSchema, 'AppAuthContextAdminResponse'),
   })
+  @ChecksOwnCaller()
   async getAppContextAdmin(
     @Query('project_id') projectId: string | undefined,
     @CurrentUser() caller: AuthUser | undefined,
@@ -474,6 +477,7 @@ export class AuthController {
     description: 'Authenticated app access context',
     schema: zodSchemaToOpenApi(AppAccessResponseSchema, 'AppAccessResponse'),
   })
+  @ChecksOwnCaller()
   async getAppAccess(
     @Query('project_id') projectId: string | undefined,
     @CurrentUser() caller: AuthUser | undefined,
@@ -511,6 +515,7 @@ export class AuthController {
     description: 'App invite result',
     schema: zodSchemaToOpenApi(AppInviteResponseSchema, 'AppInviteResponse'),
   })
+  @ChecksOwnCaller()
   async createAppInvite(
     @Body(new ZodValidationPipe(AppInviteRequestSchema)) body: AppInviteRequest,
     @CurrentUser() caller: AuthUser | undefined,
@@ -555,6 +560,7 @@ export class AuthController {
       'Generates a GoTrue invite link and sends it through Eve SMTP with ' +
       'default Eve Horizon branding. Requires system admin privileges.',
   })
+  @ChecksOwnCaller()
   async sendSupabaseInvite(
     @Body() body: { email: string; redirect_to?: string },
     @CurrentUser() caller: AuthUser | undefined,

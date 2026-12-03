@@ -19,3 +19,17 @@ export const SCOPE_NARROWED_KEY = 'scope_narrowed';
  * project-owned resource in the path; every other handler needs one.
  */
 export const ScopeNarrowed = () => SetMetadata(SCOPE_NARROWED_KEY, true);
+
+export const CHECKS_OWN_CALLER_KEY = 'checks_own_caller';
+
+/**
+ * Mark a handler that declares no permission because it checks its caller
+ * itself: the caller's own identity, keys or secrets, a system-admin check,
+ * or a role check the guard cannot express. Every route needs one of
+ * `@Public`, `@RequirePermission` or this, or the route-coverage test fails
+ * (route-coverage.spec.ts), so a route is never open by omission. On such a
+ * route the guard refuses job, service, service-principal and org-bound
+ * tokens; other user tokens, app-link tokens included, reach the handler,
+ * which must check them.
+ */
+export const ChecksOwnCaller = () => SetMetadata(CHECKS_OWN_CALLER_KEY, true);
