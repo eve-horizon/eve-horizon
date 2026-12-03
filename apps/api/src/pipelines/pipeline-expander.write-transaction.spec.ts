@@ -53,6 +53,12 @@ function stores() {
       m.writes.push(`run ${row.status}`);
       return { ...row, created_at: new Date(), updated_at: new Date() };
     }),
+    findActiveRunByDedupeKey: vi.fn(async (key: string) => (key === 'live' ? { id: 'prun_old' } : null)),
+    updateRun: vi.fn(async (id: string, patch: Record<string, unknown>) => {
+      m.writes.push(`run ${id} ${patch.status}`);
+    }),
+    listStepRuns: vi.fn(async () => []),
+    updateStepRun: vi.fn(),
   };
   m.baseJobs = {
     generateJobId: unexpected('jobs.generateJobId'),
@@ -61,7 +67,8 @@ function stores() {
   };
   m.baseRuns = {
     createRun: unexpected('runs.createRun'),
-    findActiveRunByDedupeKey: vi.fn(async () => null),
+    findActiveRunByDedupeKey: unexpected('runs.findActiveRunByDedupeKey'),
+    updateRun: unexpected('runs.updateRun'),
   };
 }
 
@@ -142,6 +149,27 @@ pipelines:
     await expect(
       service.expandPipeline('proj_test123', { pipeline_name: 'ship', git_sha: 'abc123' }),
     ).rejects.toThrow(BadRequestException);
+    expect(begin).not.toHaveBeenCalled();
+    expect(m.writes).toEqual([]);
+  });
+
+  it('cancels the run it supersedes inside the same transaction', async () => {
+    const { service } = createService(chain);
+
+    await service.expandPipeline('proj_test123', { pipeline_name: 'ship', git_sha: 'abc123', dedupe_key: 'live' });
+
+    expect(m.writes.slice(0, 3)).toEqual(['begin', 'run prun_old cancelled', 'run pending']);
+    expect(m.writes.at(-1)).toBe('commit');
+  });
+
+  it('cancels nothing for a dry run or a refused request', async () => {
+    const { service, begin } = createService(chain);
+
+    await service.expandPipeline('proj_test123', { pipeline_name: 'ship', git_sha: 'abc123', dedupe_key: 'live', dry_run: true });
+    await expect(
+      service.expandPipeline('proj_test123', { pipeline_name: 'missing', git_sha: 'abc123', dedupe_key: 'live' }),
+    ).rejects.toThrow();
+
     expect(begin).not.toHaveBeenCalled();
     expect(m.writes).toEqual([]);
   });

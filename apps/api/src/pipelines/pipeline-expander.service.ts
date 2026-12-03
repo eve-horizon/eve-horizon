@@ -537,10 +537,6 @@ export class PipelineExpanderService {
     const pipelineEnv = typeof pipeline.env === 'string' ? pipeline.env : null;
     const effectiveEnvName = request.env_name ?? pipelineEnv ?? null;
 
-    if (request.dedupe_key) {
-      await this.cancelExistingRunForDedupeKey(request.dedupe_key);
-    }
-
     // 3. Validate pipeline has steps
     let steps = pipeline.steps;
     if (!Array.isArray(steps) || steps.length === 0) {
@@ -766,8 +762,13 @@ export class PipelineExpanderService {
     // blocks relations existed and start ahead of the steps it depends on.
     // Postgres sends the notice when the transaction commits, so the
     // orchestrator only ever sees the whole graph, and a failure part way
-    // leaves no half-built run behind.
+    // leaves no half-built run behind. A run it supersedes (same dedupe key)
+    // is cancelled in the same transaction, so a dry run or a refused request
+    // cancels nothing.
     const { run, createdJobs, relations } = await this.inWriteTransaction(async ({ jobs, runs }) => {
+      if (request.dedupe_key) {
+        await this.cancelExistingRunForDedupeKey(runs, request.dedupe_key);
+      }
       const run = await runs.createRun(runRow);
 
       const createdJobs: Job[] = [];
@@ -948,23 +949,23 @@ export class PipelineExpanderService {
     return pipeline;
   }
 
-  private async cancelExistingRunForDedupeKey(dedupeKey: string): Promise<void> {
-    const existingRun = await this.runs.findActiveRunByDedupeKey(dedupeKey);
+  private async cancelExistingRunForDedupeKey(runs: RunStore, dedupeKey: string): Promise<void> {
+    const existingRun = await runs.findActiveRunByDedupeKey(dedupeKey);
     if (!existingRun) {
       return;
     }
 
     const completedAt = new Date();
-    await this.runs.updateRun(existingRun.id, {
+    await runs.updateRun(existingRun.id, {
       status: 'cancelled',
       completed_at: completedAt,
       error_message: 'Superseded by new run with same dedupe key',
     });
 
-    const steps = await this.runs.listStepRuns(existingRun.id);
+    const steps = await runs.listStepRuns(existingRun.id);
     for (const step of steps) {
       if (!this.isStepTerminal(step.status)) {
-        await this.runs.updateStepRun(step.id, {
+        await runs.updateStepRun(step.id, {
           status: 'cancelled',
           completed_at: completedAt,
         });
