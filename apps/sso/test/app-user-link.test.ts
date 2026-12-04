@@ -38,7 +38,9 @@ describe("an app user's sign-in link", () => {
     // A script under the page's nonce holds the button until the page is in front.
     const nonce = /script-src 'nonce-([^']+)'/.exec(String(page.headers['content-security-policy']))?.[1];
     expect(nonce).toBeTruthy();
-    expect(page.text).toMatch(new RegExp(`id="confirm"[^]*<script nonce="${nonce}">[^]*button\\.disabled = true`));
+    // The nonce is base64, so it can hold + and /: match it as text, not as a pattern.
+    const literal = String(nonce).replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+    expect(page.text).toMatch(new RegExp(`id="confirm"[^]*<script nonce="${literal}">[^]*button\\.disabled = true`));
     expect(page.text).toContain('shop.example.com');
     expect(page.text).toContain(`action="/m/${LINK}"`);
     expect(calls.some((call) => call.url.endsWith('/links/confirm'))).toBe(false);

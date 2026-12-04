@@ -64,6 +64,9 @@ function createService(manifestYaml: string): PipelineExpanderService {
     }),
     addDependency: vi.fn().mockResolvedValue(undefined),
   };
+  // The run's writes share one transaction; here they go to the mocks above.
+  (service as any).inWriteTransaction = (work: (stores: unknown) => Promise<unknown>) =>
+    work({ jobs: (service as any).jobs, runs: (service as any).runs });
 
   return service;
 }
