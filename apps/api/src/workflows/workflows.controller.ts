@@ -26,6 +26,7 @@ import { ZodValidationPipe } from '../pipes/zod-validation.pipe.js';
 import { WorkflowsService } from './workflows.service.js';
 import { CurrentUser } from '../common/request-decorators.js';
 import { startedWorkOptions, workStartOptions } from '../auth/token-scope.js';
+import { JobFamilyService } from '../auth/job-family.service.js';
 
 @ApiTags('workflows')
 @ApiBearerAuth()
@@ -34,6 +35,7 @@ export class WorkflowsController {
   constructor(
     private readonly workflowsService: WorkflowsService,
     private readonly rbac: RbacService,
+    private readonly jobFamily: JobFamilyService,
   ) {}
 
   @RequirePermission('workflows:read')
@@ -96,6 +98,8 @@ export class WorkflowsController {
     if (caller && body?.scope) {
       await this.rbac.requirePermissions(caller, projectId, ['jobs:harness_override']);
     }
+    // The steps a job token starts carry no permission it lacks (rule jobs.family_scope).
+    await this.jobFamily.holdGrant(caller, body?.permissions, `Workflow "${name}" invocation permissions`);
 
     const shouldWait = wait === 'true';
     return this.workflowsService.invoke(projectId, name, body, shouldWait, caller?.user_id, startedWorkOptions(caller));
@@ -113,6 +117,7 @@ export class WorkflowsController {
     @Body(new ZodValidationPipe(WorkflowRetryRequestSchema)) body: WorkflowRetryRequest,
     @CurrentUser() caller: AuthUser | undefined,
   ): Promise<WorkflowRetryResponse> {
+    await this.jobFamily.holdKin(caller, body.root_job_id, 'retry the workflow of');
     return this.workflowsService.retry(projectId, body, caller?.user_id, workStartOptions(caller));
   }
 }

@@ -255,6 +255,39 @@ A profile stamped 1, 2 or 3 runs these under `audit` until `strict` is set again
 |---|---|---|
 | `manifest.approval_unenforced` | Project | Manifest sync refuses (400) a manifest whose `environments.<env>.approval` asks for a gate (any value but `none`, in any case, or blank), with "Environment approval gates are not enforced by Eve. Remove `approval` from environments.<env>." Eve has no deploy approval gate: deploys to the environment never waited for a person. Under `audit` the manifest syncs with that text in its warnings and the environments are recorded; under `legacy`, the warning only. |
 
+### Rule set 5 (0.1.351)
+
+A profile stamped 1 to 4 runs this under `audit` until `strict` is set again.
+
+| Rule | Governs | Under `strict` |
+|---|---|---|
+| `jobs.family_scope` | Project | A job token acts only on the jobs, pipeline runs and coordination threads of its own job family, and only reads the jobs linked to its family by a dependency. Anything else in its project gets 403. Details below. |
+
+How families and the rule work:
+
+- **Families.** Every job gets its family when it is created, and keeps it:
+  - a job under a parent is in its parent's family;
+  - a job that a job token creates with no parent (a new job, a batch's jobs, a workflow run, a pipeline run's steps) is in the creating job's family;
+  - the steps of a pipeline run started any other way share the run's family;
+  - any other job starts its own.
+- **Its own family.** A job token may use every route that names one of its family's jobs or pipeline runs, whatever the method. This includes `/jobs/:job_id` and the routes under it, `/projects/:id/jobs/:job_id/...`, `/pipeline-runs/:runId/...`, `/projects/:id/pipelines/:name/runs/:runId` and `/projects/:id/runs/:runId`.
+- **Linked jobs.** A job linked to its family by a dependency, in either direction, it may only read: `GET`/`HEAD` of `/jobs/:job_id`, `/result`, `/wait` and `/attachments`, and its `job_attachments` URIs through `POST /orgs/:org_id/resources/resolve`. Its context, tree, dependencies, attempts and logs, and every write, need the family.
+- **Body and query values.** These must also name the token's own work:
+  - a dependency it adds must be on a job it may read;
+  - a job it adds under a parent must be in its own family;
+  - a workflow it retries (`root_job_id`) must be in its own family;
+  - a batch it replays by `idempotency_key` must be in its own family;
+  - an active run it would supersede by `dedupe_key` must be in its own family (a dedupe key only ever matches runs in its own project);
+  - an event it posts to a thread or app conversation with a `job_id` must name a job of its own family.
+- **Coordination threads.** A coordination thread (`coord:job:<id>`) belongs to its job's family, on every route that reaches it: `/threads/:thread_id/...`, `/orgs/:org_id/threads/:thread_id/...`, and `thread_key` on `/projects/:id/chat/route` and `/simulate`.
+- **No new permissions.** A workflow invocation may not ask for a step permission the token lacks, `jobs:admin` included. Permissions the manifest declares are the project's choice, judged against the actor user as before.
+- **Lists.** Under `strict`, its project job lists (`/projects/:id/jobs`, `/ready`, `/blocked`) and pipeline run lists (`/projects/:id/pipelines/:name/runs`) hold only its family's work. A run is its family's if any of its steps is. Org search (`/orgs/:org_id/search`) and the org job list (`/orgs/:org_id/jobs`) leave out jobs it may not read. Thread lists (`/projects/:id/threads`, `/orgs/:org_id/threads`) leave out other families' coordination threads.
+- **Other profiles.** Under `audit`, each of these is allowed and recorded with the reading job and the job, run, permissions or count. Under `legacy`, they are allowed.
+- **Exempt and out of scope.**
+  - A job token granted `jobs:admin` reaches every job in its project.
+  - A token minted for one project never reaches another project's jobs; the org job and thread lists hold it to its own project.
+  - Project data is not held by this rule. That covers project events, chat threads and app conversations (shared by the project's jobs, so their events are readable whatever job they name), ingest records, and environment operations such as reset.
+
 ### Internal service keys
 
 Platform services call each other with a key per service, sent as

@@ -33,3 +33,13 @@ export const CHECKS_OWN_CALLER_KEY = 'checks_own_caller';
  * which must check them.
  */
 export const ChecksOwnCaller = () => SetMetadata(CHECKS_OWN_CALLER_KEY, true);
+
+export const LINKED_JOB_READ_KEY = 'linked_job_read';
+
+/**
+ * Mark a read of one job's own record, result or attachments. A job token
+ * may make it, with GET or HEAD, on a job linked to its family by a
+ * dependency; every other route that names a job needs the job to be in the
+ * token's own family (rule jobs.family_scope).
+ */
+export const LinkedJobRead = () => SetMetadata(LINKED_JOB_READ_KEY, true);

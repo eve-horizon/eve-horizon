@@ -38,6 +38,7 @@ import { isScopedToken } from '../auth/token-scope.js';
 import type { AuthUser } from '../auth/auth.types.js';
 import { ThreadsService } from './threads.service.js';
 import { RbacService } from '../auth/rbac.service.js';
+import { JobFamilyService } from '../auth/job-family.service.js';
 import type { Permission } from '../auth/permissions.js';
 
 @ApiTags('org-threads')
@@ -47,6 +48,7 @@ export class OrgThreadsController {
   constructor(
     private readonly threads: ThreadsService,
     private readonly rbac: RbacService,
+    private readonly jobFamily: JobFamilyService,
   ) {}
 
   @RequirePermission('threads:write')
@@ -83,13 +85,21 @@ export class OrgThreadsController {
     @Query('key_prefix') keyPrefix?: string,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
+    @CurrentUser() caller?: AuthUser,
   ): Promise<ThreadListResponse> {
-    return this.threads.listOrgThreads(orgId, {
+    const listed = await this.threads.listOrgThreads(orgId, {
       scope: scope ?? 'org',
       keyPrefix,
       limit: limit ? parseInt(limit, 10) : undefined,
       offset: offset ? parseInt(offset, 10) : undefined,
     });
+    // A token minted for one project sees org threads and its own project's,
+    // and a job token no other family's coordination threads (rule jobs.family_scope).
+    const projectToken = caller && isScopedToken(caller) && caller.project_id ? caller : undefined;
+    const inProject = projectToken
+      ? listed.threads.filter((thread) => !thread.project_id || thread.project_id === projectToken.project_id)
+      : listed.threads;
+    return { threads: await this.jobFamily.keepThreads(caller, inProject) };
   }
 
   @RequirePermission('orgs:read')
@@ -179,6 +189,8 @@ export class OrgThreadsController {
     if (thread.project_id) {
       await this.rbac.requireProjectAccessFromOrgRoute(caller, thread.project_id, [permission], { thread: threadId });
     }
+    // A coordination thread belongs to its job's family (rule jobs.family_scope).
+    await this.jobFamily.holdThread(caller, thread);
     return thread;
   }
 }

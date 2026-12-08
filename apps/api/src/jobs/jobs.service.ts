@@ -15,6 +15,7 @@ import { RbacService, SECRETS_USE_RULE } from '../auth/rbac.service.js';
 import type { AuthUser } from '../auth/auth.types.js';
 import { SecurityService } from '../security/security.service.js';
 import { holdReservedEnvOverrides } from '../security/reserved-env.js';
+import { JobFamilyService } from '../auth/job-family.service.js';
 import { APPROVE_TOKEN_RULE, DEPENDENCY_CHANGE_RULE, RUN_STEP_CHANGE_RULE, deciderOf, howToChangeRun, isUserToken, runKind, runOfRecord, type RunRef } from './run-steps.js';
 
 // ============================================================================
@@ -76,7 +77,7 @@ function sameSecretsAllowlist(a: readonly string[] | null, b: readonly string[] 
   return a.length === b.length && [...a].sort().every((key, i) => key === [...b].sort()[i]);
 }
 
-export interface JobResponse extends Omit<Job, 'created_at' | 'updated_at' | 'defer_until' | 'due_at' | 'ready_at' | 'closed_at' | 'git_json' | 'resolved_git_json' | 'workspace_json' | 'target' | 'resource_refs' | 'user_secrets_excluded'> {
+export interface JobResponse extends Omit<Job, 'created_at' | 'updated_at' | 'defer_until' | 'due_at' | 'ready_at' | 'closed_at' | 'git_json' | 'resolved_git_json' | 'workspace_json' | 'target' | 'resource_refs' | 'user_secrets_excluded' | 'family_id' | 'created_by_job_id'> {
   created_at: string;
   updated_at: string;
   defer_until: string | null;
@@ -340,6 +341,7 @@ export class JobsService {
     private readonly accessService: AccessService,
     @Inject(SecurityService) private readonly security?: SecurityService,
     @Inject(RbacService) private readonly rbac?: RbacService,
+    @Inject(JobFamilyService) private readonly family?: JobFamilyService,
   ) {
     this.jobs = jobQueries(db);
     this.projects = projectQueries(db);
@@ -682,6 +684,8 @@ export class JobsService {
   async assertMayCreateUnder(projectId: string, parentId: string, caller: AuthUser): Promise<void> {
     const parent = await this.requireJobInProject(parentId, await this.resolveProject(projectId));
     await this.assertMayAddUnder(parent, caller);
+    // The new job joins its parent's family (rule jobs.family_scope).
+    await this.family?.holdKin(caller, parent.id, 'add a job under');
   }
 
   /**
@@ -921,6 +925,7 @@ export class JobsService {
       target: data.target ?? null,
       resource_refs: data.resource_refs ?? [],
       content_hash: null,
+      created_by_job_id: options.createdByJobId ?? null,
       actor_user_id: storedActor(userId),
       user_secrets_excluded: options.userSecretsExcluded ?? false,
       secrets_allowlist: options.secretsAllowlist ?? null,
@@ -980,11 +985,12 @@ export class JobsService {
       failureDisposition?: string;
       limit?: number;
       offset?: number;
-    }
+    },
+    caller?: AuthUser,
   ): Promise<JobListResponse> {
     const resolvedProjectId = await this.resolveProject(projectId);
 
-    const jobs = await this.jobs.list(resolvedProjectId, {
+    const jobs = await this.listWithin(caller, resolvedProjectId, (familyId) => this.jobs.list(resolvedProjectId, {
       phase: options?.phase,
       assignee: options?.assignee,
       createdAfter: options?.createdAfter,
@@ -994,9 +1000,10 @@ export class JobsService {
       label: options?.label,
       parentId: options?.parentId,
       failureDisposition: options?.failureDisposition,
+      familyId,
       limit: options?.limit ?? 50,
       offset: options?.offset ?? 0,
-    });
+    }));
 
     return {
       jobs: jobs.map(j => this.toJobResponse(j)),
@@ -1008,14 +1015,16 @@ export class JobsService {
    */
   async getReadyJobs(
     projectId: string,
-    options?: { assignee?: string | null; limit?: number }
+    options?: { assignee?: string | null; limit?: number },
+    caller?: AuthUser,
   ): Promise<JobListResponse> {
     const resolvedProjectId = await this.resolveProject(projectId);
 
-    const jobs = await this.jobs.getReadyJobs(resolvedProjectId, {
+    const jobs = await this.listWithin(caller, resolvedProjectId, (familyId) => this.jobs.getReadyJobs(resolvedProjectId, {
       assignee: options?.assignee,
       limit: options?.limit ?? 10,
-    });
+      familyId,
+    }));
 
     return {
       jobs: jobs.map(j => this.toJobResponse(j)),
@@ -1025,14 +1034,22 @@ export class JobsService {
   /**
    * Get blocked jobs for a project
    */
-  async getBlockedJobs(projectId: string): Promise<JobListResponse> {
+  async getBlockedJobs(projectId: string, caller?: AuthUser): Promise<JobListResponse> {
     const resolvedProjectId = await this.resolveProject(projectId);
 
-    const jobs = await this.jobs.getBlockedJobs(resolvedProjectId);
+    const jobs = await this.listWithin(caller, resolvedProjectId, (familyId) => this.jobs.getBlockedJobs(resolvedProjectId, { familyId }));
 
     return {
       jobs: jobs.map(j => this.toJobResponse(j)),
     };
+  }
+
+  /**
+   * A project job list as the caller may see it: a job token's holds only
+   * its own job family under `strict` (rule jobs.family_scope).
+   */
+  private listWithin(caller: AuthUser | undefined, projectId: string, query: (familyId: string | undefined) => Promise<Job[]>): Promise<Job[]> {
+    return this.family ? this.family.listWithin(caller, projectId, query) : query(undefined);
   }
 
   // --------------------------------------------------------------------------
@@ -1926,6 +1943,9 @@ export class JobsService {
     await this.guardRunJob(job, caller, 'add a dependency to');
     await this.guardDependencyChange(job, caller);
     await this.requireJobInProject(data.related_job_id, job.project_id);
+    // A dependency lets a job token reach the job at its other end, so it
+    // may only name a job the token reaches already (rule jobs.family_scope).
+    await this.family?.holdJob(caller, data.related_job_id);
     await this.jobs.addDependency(jobId, data.related_job_id, data.relation_type ?? 'blocks');
     return { success: true, message: `Added dependency: ${jobId} depends on ${data.related_job_id}` };
   }
@@ -2373,8 +2393,9 @@ export class JobsService {
     correlationId?: string,
     userId?: string,
     options: WorkStartOptions = {},
+    caller?: AuthUser,
   ): Promise<CreateBatchResponse> {
-    return this.jobBatchService.createBatch(projectId, request, correlationId, userId, options);
+    return this.jobBatchService.createBatch(projectId, request, correlationId, userId, options, caller);
   }
 
   // --------------------------------------------------------------------------

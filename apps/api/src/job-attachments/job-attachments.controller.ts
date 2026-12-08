@@ -18,7 +18,7 @@ import {
   ApiBearerAuth,
   ApiBody,
 } from '@nestjs/swagger';
-import { RequirePermission } from '../auth/permission.decorator.js';
+import { LinkedJobRead, RequirePermission } from '../auth/permission.decorator.js';
 import { zodSchemaToOpenApi } from '../openapi.js';
 import {
   CreateJobAttachmentRequestSchema,
@@ -58,6 +58,7 @@ export class JobAttachmentsController {
   }
 
   @RequirePermission('jobs:read')
+  @LinkedJobRead()
   @Get('jobs/:job_id/attachments')
   @ApiOperation({ summary: 'List job attachments (metadata only)' })
   @ApiParam({ name: 'job_id', description: 'Job ID', type: String })
@@ -73,6 +74,7 @@ export class JobAttachmentsController {
   }
 
   @RequirePermission('jobs:read')
+  @LinkedJobRead()
   @Get('jobs/:job_id/attachments/:att_id')
   @ApiOperation({ summary: 'Get a job attachment with content' })
   @ApiParam({ name: 'job_id', description: 'Job ID', type: String })

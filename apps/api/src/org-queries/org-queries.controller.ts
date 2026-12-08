@@ -29,12 +29,17 @@ import {
 import { OrgQueriesService } from './org-queries.service.js';
 import { CurrentUser } from '../common/request-decorators.js';
 import type { AuthUser } from '../auth/auth.types.js';
+import { JobFamilyService } from '../auth/job-family.service.js';
+import { isScopedToken } from '../auth/token-scope.js';
 
 @ApiTags('org-queries')
 @ApiBearerAuth()
 @Controller('orgs/:org_id')
 export class OrgQueriesController {
-  constructor(private readonly orgQueriesService: OrgQueriesService) {}
+  constructor(
+    private readonly orgQueriesService: OrgQueriesService,
+    private readonly jobFamily: JobFamilyService,
+  ) {}
 
   // --------------------------------------------------------------------------
   // Jobs across all projects
@@ -62,11 +67,16 @@ export class OrgQueriesController {
     @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit?: number,
     @Query('cursor') cursor?: string,
   ): Promise<OrgJobListResponse> {
-    return this.orgQueriesService.findJobs(
+    // A token minted for one project lists that project's jobs only, and a
+    // job token those it may read (rule jobs.family_scope).
+    const ownProject = caller && isScopedToken(caller) ? caller.project_id : undefined;
+    const listed = await this.orgQueriesService.findJobs(
       orgId,
-      { status, agent_slug: agentSlug, project_id: projectId, limit, cursor },
+      { status, agent_slug: agentSlug, project_id: projectId ?? ownProject ?? undefined, limit, cursor },
       caller?.is_admin ? undefined : caller?.user_id,
     );
+    const inProject = ownProject ? listed.items.filter((item) => item.project_id === ownProject) : listed.items;
+    return { ...listed, items: await this.jobFamily.keepReached(caller, inProject, (item) => item.id) };
   }
 
   // --------------------------------------------------------------------------

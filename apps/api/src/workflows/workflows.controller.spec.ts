@@ -9,7 +9,7 @@ describe('WorkflowsController', () => {
     const rbac = {
       requirePermissions: vi.fn().mockResolvedValue(undefined),
     };
-    const controller = new WorkflowsController(workflowsService as never, rbac as never);
+    const controller = new WorkflowsController(workflowsService as never, rbac as never, { holdGrant: async () => undefined, holdKin: async () => undefined, holdSupersede: async () => undefined } as never);
     const user = { user_id: 'user_1' };
 
     await controller.invoke(
@@ -43,7 +43,7 @@ describe('WorkflowsController', () => {
     const rbac = {
       requirePermissions: vi.fn().mockResolvedValue(undefined),
     };
-    const controller = new WorkflowsController(workflowsService as never, rbac as never);
+    const controller = new WorkflowsController(workflowsService as never, rbac as never, { holdGrant: async () => undefined, holdKin: async () => undefined, holdSupersede: async () => undefined } as never);
     const user = { user_id: 'user_1' };
 
     await controller.invoke(
@@ -68,7 +68,7 @@ describe('WorkflowsController', () => {
     const rbac = {
       requirePermissions: vi.fn().mockResolvedValue(undefined),
     };
-    const controller = new WorkflowsController(workflowsService as never, rbac as never);
+    const controller = new WorkflowsController(workflowsService as never, rbac as never, { holdGrant: async () => undefined, holdKin: async () => undefined, holdSupersede: async () => undefined } as never);
     const user = { user_id: 'user_1' };
     const body = {
       scope: {

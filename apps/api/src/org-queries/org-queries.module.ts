@@ -2,9 +2,10 @@ import { Module } from '@nestjs/common';
 import { OrgQueriesController } from './org-queries.controller.js';
 import { OrgQueriesService } from './org-queries.service.js';
 import { SecurityModule } from '../security/security.module.js';
+import { AuthModule } from '../auth/auth.module.js';
 
 @Module({
-  imports: [SecurityModule],
+  imports: [SecurityModule, AuthModule],
   controllers: [OrgQueriesController],
   providers: [OrgQueriesService],
   exports: [OrgQueriesService],

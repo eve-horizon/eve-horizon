@@ -134,6 +134,17 @@ export interface Job {
   run_id: string | null;
   step_name: string | null;
 
+  // Family (rule jobs.family_scope)
+  /** The job whose token created this job, if any (provenance). Set by the API. */
+  created_by_job_id?: string | null;
+  /**
+   * The job's family, set on insert by the database (trigger trg_job_family)
+   * and never changed: its parent's, else its creating job's, else its
+   * pipeline run's (the run id), else its own id. A job token reaches only
+   * the jobs of its own family and the jobs linked to them by a dependency.
+   */
+  family_id: string;
+
   // Action-specific fields
   action_type: string | null;
   action_input: Record<string, unknown> | null;
@@ -175,6 +186,8 @@ export interface JobIdGeneration {
 export interface GetReadyJobsOptions {
   assignee?: string | null;
   limit?: number;
+  /** Only jobs of this family (a job token's list under rule jobs.family_scope). */
+  familyId?: string;
 }
 
 export interface UpdatePhaseResult {

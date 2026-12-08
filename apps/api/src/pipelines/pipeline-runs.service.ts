@@ -5,7 +5,7 @@ import {
   NotFoundException,
   forwardRef,
 } from '@nestjs/common';
-import type { Db } from '@eve/db';
+import type { Db, PipelineRun } from '@eve/db';
 import { executionLogQueries, jobQueries, pipelineRunQueries, projectManifestQueries, projectQueries } from '@eve/db';
 import {
   generatePipelineRunId,
@@ -23,6 +23,7 @@ import { PipelineExpanderService, type PipelineRunWithJobsResponse } from './pip
 import type { WorkStartOptions } from '../auth/token-scope.js';
 import type { AuthUser } from '../auth/auth.types.js';
 import { SecurityService } from '../security/security.service.js';
+import { JobFamilyService } from '../auth/job-family.service.js';
 import { PIPELINE_APPROVE_TOKEN_RULE, deciderOf, isUserToken } from '../jobs/run-steps.js';
 
 const DEFAULT_WAIT_SECONDS = 60;
@@ -47,6 +48,7 @@ export class PipelineRunsService {
     @Inject(forwardRef(() => PipelineExpanderService))
     private readonly expander: PipelineExpanderService,
     @Inject(SecurityService) private readonly security?: SecurityService,
+    @Inject(JobFamilyService) private readonly family?: JobFamilyService,
   ) {
     this.runs = pipelineRunQueries(db);
     this.manifests = projectManifestQueries(db);
@@ -68,7 +70,7 @@ export class PipelineRunsService {
     options: { actorUserId?: string; dedupeKey?: string } & WorkStartOptions = {},
   ): Promise<{ detail: PipelineRunDetailResponse; pipeline: PipelineDefinition }>
   {
-    const { actorUserId, dedupeKey, userSecretsExcluded, secretsAllowlist } = options;
+    const { actorUserId, dedupeKey, userSecretsExcluded, secretsAllowlist, createdByJobId } = options;
     await this.ensureProjectExists(projectId);
     const { manifest, pipeline } = await this.getPipeline(projectId, pipelineName, request.ref);
 
@@ -79,7 +81,7 @@ export class PipelineRunsService {
 
     // Route all pipelines to job-based execution (build actions require job-based path)
     // Legacy step_run path is retained below but no longer reached
-    return this.createRunAsJobs(projectId, pipelineName, request, pipeline, dedupeKey, actorUserId, { userSecretsExcluded, secretsAllowlist });
+    return this.createRunAsJobs(projectId, pipelineName, request, pipeline, dedupeKey, actorUserId, { userSecretsExcluded, secretsAllowlist, createdByJobId });
 
     /* ===== LEGACY STEP_RUN CODE - RETAINED FOR REFERENCE, NO LONGER EXECUTED =====
     // Handle deduplication: cancel existing active run if dedupe_key provided
@@ -154,11 +156,13 @@ export class PipelineRunsService {
     projectId: string,
     pipelineName: string,
     options: { limit?: number; offset?: number },
+    caller?: AuthUser,
   ): Promise<PipelineRunListResponse> {
     await this.ensureProjectExists(projectId);
     const limit = options.limit ?? 10;
     const offset = options.offset ?? 0;
-    const runs = await this.runs.listRuns({ project_id: projectId, pipeline_name: pipelineName, limit, offset });
+    const runs = await this.listWithinFamily(caller, projectId, (familyId) =>
+      this.runs.listRuns({ project_id: projectId, pipeline_name: pipelineName, limit, offset, family_id: familyId }));
     return {
       data: runs.map(run => this.toRunResponse(run)),
       pagination: {
@@ -167,6 +171,15 @@ export class PipelineRunsService {
         count: runs.length,
       },
     };
+  }
+
+  /** A run list as the caller may see it (rule jobs.family_scope): a job token's family under strict. */
+  private listWithinFamily(
+    caller: AuthUser | undefined,
+    projectId: string,
+    query: (familyId: string | undefined) => Promise<PipelineRun[]>,
+  ): Promise<PipelineRun[]> {
+    return this.family ? this.family.listWithin(caller, projectId, query) : query(undefined);
   }
 
   async getRunDetail(projectId: string, pipelineName: string, runId: string): Promise<PipelineRunDetailResponse> {
@@ -715,7 +728,7 @@ export class PipelineRunsService {
   ): Promise<{ detail: PipelineRunDetailResponse; pipeline: PipelineDefinition }> {
     // Handle deduplication: cancel existing active run if dedupe_key provided
     if (dedupeKey) {
-      await this.cancelExistingRunForDedupeKey(dedupeKey);
+      await this.cancelExistingRunForDedupeKey(projectId, dedupeKey);
     }
 
     const expanderResponse = await this.expander.expandPipeline(projectId, {
@@ -964,8 +977,8 @@ export class PipelineRunsService {
    * Cancel any existing active pipeline run with the given dedupe_key.
    * This allows the new run to proceed without conflicts.
    */
-  private async cancelExistingRunForDedupeKey(dedupeKey: string): Promise<void> {
-    const existingRun = await this.runs.findActiveRunByDedupeKey(dedupeKey);
+  private async cancelExistingRunForDedupeKey(projectId: string, dedupeKey: string): Promise<void> {
+    const existingRun = await this.runs.findActiveRunByDedupeKey(dedupeKey, projectId);
     if (existingRun) {
       console.log(`Cancelling existing pipeline run ${existingRun.id} (dedupe_key: ${dedupeKey}) to allow new run`);
       await this.cancelRun(existingRun.id, 'Superseded by new run with same dedupe key');

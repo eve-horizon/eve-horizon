@@ -166,6 +166,11 @@ export interface WorkStartOptions {
    * schedules, internal runs), which the manifest sync authorised.
    */
   startedBy?: AuthUser | null;
+  /**
+   * The job whose token starts the work. The jobs it creates with no parent
+   * join that job's family (rule jobs.family_scope).
+   */
+  createdByJobId?: string;
 }
 
 /**
@@ -178,6 +183,7 @@ export function workStartOptions(caller: AuthUser | undefined): WorkStartOptions
   return {
     userSecretsExcluded: Boolean(caller?.bound_org_id || caller?.user_secrets_excluded),
     ...(caller?.secrets_allowlist ? { secretsAllowlist: caller.secrets_allowlist } : {}),
+    ...(caller?.is_job_token && caller.job_id ? { createdByJobId: caller.job_id } : {}),
   };
 }
 

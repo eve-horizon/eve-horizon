@@ -16,7 +16,7 @@ function controller() {
     listMessages: vi.fn(async () => ({ messages: [] })),
   };
   // Project rights are covered in auth/org-routes.project-wall.spec.ts.
-  return { threads, controller: new OrgThreadsController(threads as never, { requireProjectAccessFromOrgRoute: async () => undefined } as never) };
+  return { threads, controller: new OrgThreadsController(threads as never, { requireProjectAccessFromOrgRoute: async () => undefined } as never, { holdThread: async () => undefined, keepThreads: async (_c: unknown, t: unknown[]) => t, holdKin: async () => undefined } as never) };
 }
 
 /** Calls a route handler with its arguments in order (the caller is the last one). */

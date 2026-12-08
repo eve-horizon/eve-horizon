@@ -62,12 +62,13 @@ export function jobCrudQueries(db: Db) {
     },
 
     /**
-     * Create a new job
+     * Create a new job. The database sets its family (trigger trg_job_family)
+     * from its parent, else `created_by_job_id`, else its run.
      *
-     * @param job - Job data (without timestamps)
+     * @param job - Job data (without timestamps or family)
      * @returns Created job
      */
-    async create(job: Omit<Job, 'created_at' | 'updated_at' | 'ready_at'>): Promise<Job> {
+    async create(job: Omit<Job, 'created_at' | 'updated_at' | 'ready_at' | 'family_id'>): Promise<Job> {
       const [row] = await db<Job[]>`
         INSERT INTO jobs (
           id,
@@ -110,6 +111,7 @@ export function jobCrudQueries(db: Db) {
           script_command,
           script_timeout_seconds,
           content_hash,
+          created_by_job_id,
           actor_user_id,
           user_secrets_excluded,
           secrets_allowlist,
@@ -159,6 +161,7 @@ export function jobCrudQueries(db: Db) {
           ${job.script_command},
           ${job.script_timeout_seconds},
           ${job.content_hash},
+          ${job.created_by_job_id ?? null},
           ${job.actor_user_id},
           ${job.user_secrets_excluded},
           ${job.secrets_allowlist ?? null},
@@ -280,6 +283,8 @@ export function jobCrudQueries(db: Db) {
         label?: string;
         parentId?: string | null;
         failureDisposition?: string;
+        /** Only jobs of this family (a job token's list under rule jobs.family_scope). */
+        familyId?: string;
         limit?: number;
         offset?: number;
       }
@@ -329,6 +334,10 @@ export function jobCrudQueries(db: Db) {
 
       if (failureDisposition) {
         conditions.push(db`failure_disposition = ${failureDisposition}`);
+      }
+
+      if (options?.familyId !== undefined) {
+        conditions.push(db`family_id = ${options.familyId}`);
       }
 
       if (stuck) {

@@ -57,9 +57,10 @@ function controllers() {
   const scoped = new ScopedAccessService({ isEnabled: () => true } as never, access, rbac, security);
   const ctor = <T>(Type: new (...args: never[]) => T, ...args: unknown[]) => new (Type as new (...a: unknown[]) => T)(...args);
   return {
-    threads: ctor(OrgThreadsController, threads, rbac),
-    resources: ctor(ResourcesController, resources, scoped, rbac),
-    memory: ctor(AgentMemoryController, memory, scoped, rbac),
+    threads: ctor(OrgThreadsController, threads, rbac, { holdThread: async () => undefined, keepThreads: async (_caller: unknown, rows: unknown[]) => rows }),
+    // The family rule (jobs.family_scope) is covered in job-family.service.spec.ts.
+    resources: ctor(ResourcesController, resources, scoped, rbac, { holdJob: async () => undefined, keepReached: async (_caller: unknown, rows: unknown[]) => rows }),
+    memory: ctor(AgentMemoryController, memory, scoped, rbac, { holdJob: async () => undefined, keepReached: async (_caller: unknown, rows: unknown[]) => rows }),
   };
 }
 

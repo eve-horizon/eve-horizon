@@ -14,12 +14,16 @@ import { ChatService } from './chat.service.js';
 import { RequirePermission } from '../auth/permission.decorator.js';
 import type { AuthUser } from '../auth/auth.service.js';
 import { CurrentUser } from '../common/request-decorators.js';
+import { JobFamilyService } from '../auth/job-family.service.js';
 
 @ApiTags('chat')
 @ApiBearerAuth()
 @Controller('projects/:project_id/chat')
 export class ChatController {
-  constructor(private readonly chatService: ChatService) {}
+  constructor(
+    private readonly chatService: ChatService,
+    private readonly jobFamily: JobFamilyService,
+  ) {}
 
   @RequirePermission('chat:write')
   @Post('route')
@@ -35,6 +39,8 @@ export class ChatController {
     @Body(new ZodValidationPipe(ChatRouteRequestSchema)) body: ChatRouteRequest,
     @CurrentUser() caller: AuthUser | undefined,
   ): Promise<ChatRouteResponse> {
+    // A coordination thread belongs to its job's family (rule jobs.family_scope).
+    await this.jobFamily.holdThread(caller, { key: body.thread_key });
     return this.chatService.routeMessage(projectId, body, { user: caller });
   }
 
@@ -63,6 +69,7 @@ export class ChatController {
       hints: body.hints,
     };
 
+    await this.jobFamily.holdThread(caller, { key: routeRequest.thread_key });
     return this.chatService.routeMessage(projectId, routeRequest, { user: caller });
   }
 }

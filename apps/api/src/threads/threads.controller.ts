@@ -48,6 +48,7 @@ import { RequirePermission } from '../auth/permission.decorator.js';
 import { zodSchemaToOpenApi } from '../openapi.js';
 import { ZodValidationPipe } from '../pipes/zod-validation.pipe.js';
 import { RbacService } from '../auth/rbac.service.js';
+import { JobFamilyService } from '../auth/job-family.service.js';
 import type { AuthUser } from '../auth/auth.service.js';
 import { ChatService } from '../chat/chat.service.js';
 import { ConversationEventsService, type ConversationEventFilters } from './conversation-events.service.js';
@@ -63,6 +64,7 @@ export class ThreadsController {
     private readonly conversationEventsService: ConversationEventsService,
     private readonly chatService: ChatService,
     private readonly rbacService: RbacService,
+    private readonly jobFamily: JobFamilyService,
   ) {}
 
   @RequirePermission('threads:read')
@@ -80,7 +82,7 @@ export class ThreadsController {
     if (!thread || !thread.project_id) {
       throw new NotFoundException(`Thread ${threadId} not found`);
     }
-    await this.requireThreadAccess(caller, thread.project_id);
+    await this.requireThreadAccess(caller, thread);
     return thread;
   }
 
@@ -98,7 +100,7 @@ export class ThreadsController {
     if (!thread || !thread.project_id) {
       throw new NotFoundException(`Thread ${threadId} not found`);
     }
-    await this.requireThreadAccess(caller, thread.project_id);
+    await this.requireThreadAccess(caller, thread);
     return this.threadsService.streamMessages(threadId, lastEventId);
   }
 
@@ -129,7 +131,7 @@ export class ThreadsController {
     if (!thread || !thread.project_id) {
       throw new NotFoundException(`Thread ${threadId} not found`);
     }
-    await this.requireThreadAccess(caller, thread.project_id);
+    await this.requireThreadAccess(caller, thread);
     return this.conversationEventsService.streamEvents(threadId, this.parseEventFilters({
       kind,
       jobId,
@@ -170,7 +172,7 @@ export class ThreadsController {
     if (!thread || !thread.project_id) {
       throw new NotFoundException(`Thread ${threadId} not found`);
     }
-    await this.requireThreadAccess(caller, thread.project_id);
+    await this.requireThreadAccess(caller, thread);
     return this.conversationEventsService.listEvents(threadId, this.parseEventFilters({
       kind,
       jobId,
@@ -201,7 +203,7 @@ export class ThreadsController {
     if (!thread || !thread.project_id) {
       throw new NotFoundException(`Thread ${threadId} not found`);
     }
-    await this.requireThreadAccess(caller, thread.project_id);
+    await this.requireThreadAccess(caller, thread);
 
     return this.threadsService.listMessages(threadId, {
       since: since ? new Date(since) : undefined,
@@ -229,7 +231,7 @@ export class ThreadsController {
     if (!thread || !thread.project_id) {
       throw new NotFoundException(`Thread ${threadId} not found`);
     }
-    await this.requireThreadAccess(caller, thread.project_id);
+    await this.requireThreadAccess(caller, thread);
     return this.chatService.continueThread(threadId, body, { user: caller as AuthUser | undefined });
   }
 
@@ -253,7 +255,7 @@ export class ThreadsController {
     if (!thread || !thread.project_id) {
       throw new NotFoundException(`Thread ${threadId} not found`);
     }
-    await this.requireThreadAccess(caller, thread.project_id);
+    await this.requireThreadAccess(caller, thread);
     return this.threadsService.createMessage(threadId, body);
   }
 
@@ -277,7 +279,9 @@ export class ThreadsController {
     if (!thread || !thread.project_id) {
       throw new NotFoundException(`Thread ${threadId} not found`);
     }
-    await this.requireThreadAccess(caller, thread.project_id);
+    await this.requireThreadAccess(caller, thread);
+    // An event is posted only for a job of the token's own family (rule jobs.family_scope).
+    if (body.job_id) await this.jobFamily.holdKin(caller, body.job_id, 'post an event for');
     return this.conversationEventsService.createEvent(threadId, body);
   }
 
@@ -297,17 +301,23 @@ export class ThreadsController {
    */
   private async requireThreadAccess(
     caller: AuthUser | undefined,
-    projectId: string,
+    thread: { project_id: string | null; key?: string | null },
   ): Promise<void> {
     if (!caller) {
       throw new UnauthorizedException('Missing user context');
     }
+    const projectId = thread.project_id;
+    if (!projectId) {
+      throw new UnauthorizedException('Thread has no project');
+    }
 
-    // Job tokens: allow if project matches
+    // Job tokens: allow if project matches, and hold a coordination thread
+    // to the token's family (rule jobs.family_scope).
     if (caller.is_job_token) {
       if (caller.project_id !== projectId) {
         throw new UnauthorizedException('Job token project does not match thread project');
       }
+      await this.jobFamily.holdThread(caller, thread);
       return;
     }
 

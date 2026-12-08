@@ -8,9 +8,10 @@ import { AgentsConfigService } from './agents-config.service.js';
 import { ProjectApisService } from './project-apis.service.js';
 import { SecretsModule } from '../secrets/secrets.module.js';
 import { EventsModule } from '../events/events.module.js';
+import { AuthModule } from '../auth/auth.module.js';
 
 @Module({
-  imports: [SecretsModule, EventsModule],
+  imports: [SecretsModule, EventsModule, AuthModule],
   controllers: [ProjectsController, ProjectApisController, ProjectGithubController],
   providers: [ProjectsService, ManifestService, AgentsConfigService, ProjectApisService],
   exports: [ProjectsService],

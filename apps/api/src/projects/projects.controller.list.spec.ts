@@ -38,7 +38,7 @@ describe('ProjectsController GET /projects', () => {
       })),
       findById: vi.fn(async (id: string) => (id === ownProject.id ? ownProject : null)),
     };
-    controller = new ProjectsController(projectsService as unknown as ProjectsService);
+    controller = new ProjectsController(projectsService as unknown as ProjectsService, { holdThread: async () => undefined, keepThreads: async (_c: unknown, t: unknown[]) => t, holdKin: async () => undefined } as never);
   });
 
   it("lists only a job token's own project", async () => {
