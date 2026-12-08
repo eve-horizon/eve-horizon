@@ -380,7 +380,8 @@ export class AgentMemoryController {
       agent,
     });
     const data = await this.withinProjectRights(result.data, caller);
-    // A job token finds only its own job family's attachments and events (rule jobs.family_scope).
+    // A job token finds only the attachments of jobs it may read (rule jobs.family_scope).
+    // Event rows carry no job and are project events, which the rule leaves alone.
     const reached = await this.jobFamily.keepReached(caller, data, (row) => (typeof row.job_id === 'string' ? row.job_id : null));
     return { ...result, data: await this.withinReach(orgId, reached, caller) };
   }

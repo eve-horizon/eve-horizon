@@ -2,16 +2,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { FAMILY_SCOPE_RULE, familyReader, JobFamilyService } from './job-family.service.js';
 import { PermissionGuard } from './permission.guard.js';
-import { PERMISSION_KEY } from './permission.decorator.js';
+import { LINKED_JOB_READ_KEY, PERMISSION_KEY } from './permission.decorator.js';
 import { IS_PUBLIC_KEY } from './auth.decorator.js';
 import { workStartOptions } from './token-scope.js';
 import type { AuthUser } from './auth.types.js';
 
 /*
- * Rule jobs.family_scope (project, rule set 5): a job token reaches the jobs
- * of its own family and the jobs linked to its family by a dependency. Any
- * other job in its project is allowed and recorded under `audit` and refused
- * under `strict`, by any route and method.
+ * Rule jobs.family_scope (project, rule set 5): a job token acts on the jobs
+ * of its own family, and reads the jobs linked to its family by a dependency
+ * (their record, result and attachments). Any other job in its project is
+ * allowed and recorded under `audit` and refused under `strict`, by any route
+ * and method.
  */
 
 type Profile = 'legacy' | 'audit' | 'strict';
@@ -42,12 +43,18 @@ const fakeJobs = vi.hoisted(() => ({
   reachFrom: vi.fn(),
   familyOf: vi.fn(),
   runReachedFrom: vi.fn(),
+  jobOfBatch: vi.fn(),
 }));
+const fakeRuns = vi.hoisted(() => ({ findActiveRunByDedupeKey: vi.fn() }));
 
 vi.mock('@eve/db', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@eve/db')>();
-  return { ...actual, jobQueries: vi.fn(() => fakeJobs) };
+  return { ...actual, jobQueries: vi.fn(() => fakeJobs), pipelineRunQueries: vi.fn(() => fakeRuns) };
 });
+
+/** Active runs by dedupe key, and a job of each batch by idempotency key, in project proj_shop. */
+const ACTIVE_RUNS: Record<string, string> = { 'pr:shop:1': 'prun_1', 'pr:shop:2': 'prun_2' };
+const BATCHES: Record<string, string> = { 'restock-mon': 'shop-33333333', 'audit-mon': 'shop-22222222.1' };
 
 function bindFakeJobs() {
   fakeJobs.reachFrom.mockImplementation(async (reader: string, ids: string[]) =>
@@ -59,6 +66,10 @@ function bindFakeJobs() {
   fakeJobs.familyOf.mockImplementation(async (id: string) => FAMILY[id] ?? null);
   fakeJobs.runReachedFrom.mockImplementation(async (reader: string, run: string) =>
     run in RUNS ? RUNS[run].some((step) => FAMILY[step] === FAMILY[reader]) : null);
+  fakeJobs.jobOfBatch.mockImplementation(async (project: string, key: string) =>
+    (project === 'proj_shop' ? BATCHES[key] ?? null : null));
+  fakeRuns.findActiveRunByDedupeKey.mockImplementation(async (key: string, project: string) =>
+    (project === 'proj_shop' && key in ACTIVE_RUNS ? { id: ACTIVE_RUNS[key] } : null));
 }
 
 function setup(profile: Profile) {
@@ -168,14 +179,72 @@ describe('JobFamilyService.holdJob', () => {
   });
 });
 
-describe('JobFamilyService.holdParent', () => {
-  it('lets a job token add a job only under its own family: a dependency link is not enough', async () => {
+describe('JobFamilyService.holdKin', () => {
+  it('lets a job token act only within its own family: a dependency link is not enough', async () => {
     const { family } = setup('strict');
-    await expect(family.holdParent(tokenFor('shop-11111111.1'), 'shop-11111111.2')).resolves.toBeUndefined();
-    await expect(family.holdParent(tokenFor('shop-11111111.2'), 'shop-44444444')).rejects.toThrow(
-      /may not add a job under job shop-44444444, outside its family/,
+    await expect(family.holdKin(tokenFor('shop-11111111.1'), 'shop-11111111.2', 'add a job under')).resolves.toBeUndefined();
+    await expect(family.holdKin(tokenFor('shop-11111111.2'), 'shop-44444444', 'add a job under')).rejects.toThrow(
+      /may not add a job under job shop-44444444, outside its family \(a job linked by a dependency may only be read/,
     );
-    await expect(family.holdParent(tokenFor('shop-11111111'), 'shop-22222222')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(family.holdKin(tokenFor('shop-11111111'), 'shop-22222222', 'retry the workflow of')).rejects.toThrow(
+      /may not retry the workflow of job shop-22222222, outside its family \(rule/,
+    );
+  });
+});
+
+describe('JobFamilyService.holdGrant', () => {
+  it('lets a job token pass on only permissions it holds itself, jobs:admin included', async () => {
+    const { family, findings } = setup('strict');
+    const token = tokenFor('shop-11111111.1');
+    await expect(family.holdGrant(token, ['jobs:read', 'jobs:write'], 'Workflow "restock" invocation permissions')).resolves.toBeUndefined();
+    await expect(family.holdGrant(token, ['jobs:admin', 'jobs:read', 'secrets:read'], 'Workflow "restock" invocation permissions'))
+      .rejects.toThrow(/Workflow "restock" invocation permissions may not carry jobs:admin, secrets:read, which job shop-11111111\.1's token does not hold/);
+    expect(findings[0].detail).toEqual({ reader_job_id: 'shop-11111111.1', permissions: 'jobs:admin,secrets:read' });
+  });
+
+  it('records under audit, and leaves people, jobs:admin tokens and no permissions alone', async () => {
+    const audit = setup('audit');
+    await expect(audit.family.holdGrant(tokenFor('shop-11111111'), ['jobs:admin'], 'x')).resolves.toBeUndefined();
+    expect(audit.findings).toHaveLength(1);
+    const { family, security } = setup('strict');
+    await family.holdGrant({ user_id: 'user_actor' }, ['jobs:admin'], 'x');
+    await family.holdGrant(tokenFor('shop-11111111', { permissions: ['jobs:admin'] }), ['secrets:read'], 'x');
+    await family.holdGrant(tokenFor('shop-11111111'), undefined, 'x');
+    expect(security.gate).not.toHaveBeenCalled();
+  });
+});
+
+describe('JobFamilyService.holdSupersede and holdBatchReplay', () => {
+  it('cancels by dedupe key only a run of its own family, in its own project', async () => {
+    const { family } = setup('strict');
+    const step = tokenFor('shop-55555555');
+    await expect(family.holdSupersede(step, 'pr:shop:1')).resolves.toBeUndefined();
+    await expect(family.holdSupersede(step, 'pr:shop:2')).rejects.toThrow(/may not reach pipeline run prun_2/);
+    await expect(family.holdSupersede(step, 'pr:shop:none')).resolves.toBeUndefined();
+    await expect(family.holdSupersede(step, undefined)).resolves.toBeUndefined();
+    expect(fakeRuns.findActiveRunByDedupeKey).toHaveBeenCalledWith('pr:shop:1', 'proj_shop');
+  });
+
+  it('replays by idempotency key only a batch of its own family', async () => {
+    const { family } = setup('strict');
+    const token = tokenFor('shop-11111111.1');
+    await expect(family.holdBatchReplay(token, 'proj_shop', 'restock-mon')).resolves.toBeUndefined();
+    await expect(family.holdBatchReplay(token, 'proj_shop', 'audit-mon')).rejects.toThrow(/may not replay the batch of job shop-22222222\.1/);
+    await expect(family.holdBatchReplay(token, 'proj_shop', 'new-key')).resolves.toBeUndefined();
+  });
+});
+
+describe('JobFamilyService.holdThread', () => {
+  it('holds a coordination thread to its job\'s family, and a job the thread route names', async () => {
+    const { family } = setup('strict');
+    const token = tokenFor('shop-11111111.1');
+    await expect(family.holdThread(token, { key: 'coord:job:shop-11111111' })).resolves.toBeUndefined();
+    await expect(family.holdThread(token, { key: 'coord:job:shop-22222222' })).rejects.toThrow(
+      /may not use the coordination thread of job shop-22222222/,
+    );
+    await expect(family.holdThread(token, { key: 'slack:C123' })).resolves.toBeUndefined();
+    await expect(family.holdThread(token, { key: 'slack:C123' }, 'shop-22222222')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(family.holdThread({ user_id: 'user_actor' }, { key: 'coord:job:shop-22222222' })).resolves.toBeUndefined();
   });
 });
 
@@ -209,10 +278,22 @@ describe('JobFamilyService.listWithin', () => {
     expect(findings).toEqual([{
       rule: FAMILY_SCOPE_RULE,
       projectId: 'proj_shop',
-      detail: { reader_job_id: 'shop-11111111.1', other_family_jobs_listed: 1 },
+      detail: { reader_job_id: 'shop-11111111.1', other_family_rows_listed: 1 },
     }]);
     await family.listWithin(tokenFor('shop-11111111.1'), 'proj_shop', async () => [rows[0]]);
     expect(findings).toHaveLength(1);
+  });
+
+  it('counts rows with no family (a pipeline run with no steps) as another family\'s', async () => {
+    const { family, findings } = setup('audit');
+    await family.listWithin(tokenFor('shop-11111111.1'), 'proj_shop', async () => [{ id: 'prun_9', family_id: null }]);
+    expect(findings).toHaveLength(1);
+  });
+
+  it('is governed by the token\'s own project, whether the route named it by id or slug', async () => {
+    const { family, security } = setup('strict');
+    await family.listWithin(tokenFor('shop-11111111.1'), 'shop', async () => rows);
+    expect(security.effectiveProfile).toHaveBeenCalledWith({ projectId: 'proj_shop' }, 'project', FAMILY_SCOPE_RULE);
   });
 
   it('runs it whole for people', async () => {
@@ -255,7 +336,7 @@ describe('workStartOptions', () => {
 });
 
 describe('PermissionGuard holds every job route to the family', () => {
-  function guardFor(profile: Profile, required = ['jobs:read']) {
+  function guardFor(profile: Profile, required = ['jobs:read'], linkedRead = false) {
     const { family, findings } = setup(profile);
     const rbacService = {
       getResourceProjectContext: vi.fn(async (_kind: string, id: string) => {
@@ -268,6 +349,7 @@ describe('PermissionGuard holds every job route to the family', () => {
       getAllAndOverride: vi.fn((key: string) => {
         if (key === PERMISSION_KEY) return required;
         if (key === IS_PUBLIC_KEY) return false;
+        if (key === LINKED_JOB_READ_KEY) return linkedRead;
         return undefined;
       }),
     };
@@ -311,6 +393,21 @@ describe('PermissionGuard holds every job route to the family', () => {
     await expect(call(guard, step, 'GET', '/pipeline-runs/:runId/logs', { runId: 'prun_2' })).rejects.toBeInstanceOf(ForbiddenException);
     await expect(call(guard, step, 'GET', '/projects/:id/pipelines/:name/runs/:runId', { id: 'proj_shop', name: 'audit', runId: 'prun_2' })).rejects.toBeInstanceOf(ForbiddenException);
     await expect(call(guard, step, 'GET', '/projects/:id/runs/:runId', { id: 'proj_shop', runId: 'prun_1' })).resolves.toBe(true);
+  });
+
+  it('lets a linked job be read only through its record, result and attachments, with GET or HEAD', async () => {
+    const dependent = tokenFor('shop-11111111.2');
+    const reads = guardFor('strict', ['jobs:read'], true).guard;
+    await expect(call(reads, dependent, 'GET', '/jobs/:job_id/result', { job_id: 'shop-44444444' })).resolves.toBe(true);
+    await expect(call(reads, dependent, 'HEAD', '/jobs/:job_id', { job_id: 'shop-44444444' })).resolves.toBe(true);
+    await expect(call(reads, dependent, 'GET', '/jobs/:job_id', { job_id: 'shop-22222222' })).rejects.toBeInstanceOf(ForbiddenException);
+    // The same mark does not let a write through.
+    await expect(call(reads, dependent, 'POST', '/jobs/:job_id', { job_id: 'shop-44444444' })).rejects.toBeInstanceOf(ForbiddenException);
+    // Routes that open up the linked job's relatives, or act on it, need the family.
+    const other = guardFor('strict', ['jobs:write']).guard;
+    for (const [method, route] of [['GET', '/jobs/:job_id/context'], ['GET', '/jobs/:job_id/tree'], ['PATCH', '/jobs/:job_id'], ['POST', '/jobs/:job_id/claim']]) {
+      await expect(call(other, dependent, method, route, { job_id: 'shop-44444444' })).rejects.toThrow(/may only be read/);
+    }
   });
 
   it('records under audit and lets the request through', async () => {

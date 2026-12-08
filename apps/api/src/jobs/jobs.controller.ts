@@ -30,7 +30,7 @@ import {
   ApiBearerAuth,
   ApiBody,
 } from '@nestjs/swagger';
-import { RequirePermission, ScopeNarrowed } from '../auth/permission.decorator.js';
+import { LinkedJobRead, RequirePermission, ScopeNarrowed } from '../auth/permission.decorator.js';
 import { RbacService } from '../auth/rbac.service.js';
 import { heldScope, scopeListFiltersToToken, startedWorkOptions, workStartOptions } from '../auth/token-scope.js';
 import type { AuthUser } from '../auth/auth.service.js';
@@ -277,7 +277,7 @@ export class JobsController {
     @CurrentUser() caller: AuthUser | undefined,
     @CorrelationId() correlationId: string | undefined,
   ): Promise<CreateBatchResponse> {
-    return this.jobsService.createBatch(projectId, body, correlationId, caller?.user_id, workStartOptions(caller));
+    return this.jobsService.createBatch(projectId, body, correlationId, caller?.user_id, workStartOptions(caller), caller);
   }
 
   // ==========================================================================
@@ -337,6 +337,7 @@ export class JobsController {
   // ==========================================================================
 
   @RequirePermission('jobs:read')
+  @LinkedJobRead()
   @Get('jobs/:job_id')
   @ApiOperation({ summary: 'Get a job by ID' })
   @ApiParam({ name: 'job_id', description: 'Job ID', type: String })
@@ -542,6 +543,7 @@ export class JobsController {
   }
 
   @RequirePermission('jobs:read')
+  @LinkedJobRead()
   @Get('jobs/:job_id/result')
   @ApiOperation({ summary: 'Get job result from latest or specified attempt' })
   @ApiParam({ name: 'job_id', description: 'Job ID', type: String })
@@ -594,6 +596,7 @@ export class JobsController {
   }
 
   @RequirePermission('jobs:read')
+  @LinkedJobRead()
   @Get('jobs/:job_id/wait')
   @ApiOperation({ summary: 'Long-poll until job completes or timeout' })
   @ApiParam({ name: 'job_id', description: 'Job ID', type: String })

@@ -181,7 +181,7 @@ describe('JobsService jobs related to another project', () => {
 
 describe('JobsService under rule jobs.family_scope', () => {
   const token = { user_id: 'user_actor', is_job_token: true, job_id: 'alpha-aaaa1111', project_id: 'proj_a', permissions: ['jobs:read', 'jobs:write'] };
-  let family: { holdJob: ReturnType<typeof vi.fn>; holdParent: ReturnType<typeof vi.fn>; listWithin: ReturnType<typeof vi.fn> };
+  let family: { holdJob: ReturnType<typeof vi.fn>; holdKin: ReturnType<typeof vi.fn>; listWithin: ReturnType<typeof vi.fn> };
 
   function familyService(): JobsService {
     return new JobsService(rawSql, {} as never, {} as never, {} as never, {} as never, undefined, undefined, family as never);
@@ -196,7 +196,7 @@ describe('JobsService under rule jobs.family_scope', () => {
     ];
     family = {
       holdJob: vi.fn(async () => undefined),
-      holdParent: vi.fn(async () => undefined),
+      holdKin: vi.fn(async () => undefined),
       listWithin: vi.fn(async (_caller: unknown, _project: string, query: (familyId: string | undefined) => Promise<unknown[]>) => query('alpha-aaaa1111')),
     };
   });
@@ -211,7 +211,7 @@ describe('JobsService under rule jobs.family_scope', () => {
 
   it('holds a job token adding a job under a parent to its family', async () => {
     await familyService().assertMayCreateUnder('proj_a', 'alpha-aaaa1111', token as never);
-    expect(family.holdParent).toHaveBeenCalledWith(token, 'alpha-aaaa1111');
+    expect(family.holdKin).toHaveBeenCalledWith(token, 'alpha-aaaa1111', 'add a job under');
   });
 
   it('cuts the three project job lists through the family, with the resolved project', async () => {

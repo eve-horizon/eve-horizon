@@ -220,9 +220,9 @@ describe('work started by a job with a secrets allowlist', () => {
     const jobsService = { create: vi.fn(async () => ({})), createBatch: vi.fn(async () => ({})) };
     const jobs = new JobsController(jobsService as never, {} as never);
     const workflowsService = { invoke: vi.fn(async () => ({})), retry: vi.fn(async () => ({})) };
-    const workflows = new WorkflowsController(workflowsService as never, {} as never);
+    const workflows = new WorkflowsController(workflowsService as never, {} as never, { holdGrant: async () => undefined, holdKin: async () => undefined, holdSupersede: async () => undefined } as never);
     const expanderService = { expandPipeline: vi.fn(async () => ({})) };
-    const expander = new PipelineExpanderController(expanderService as never);
+    const expander = new PipelineExpanderController(expanderService as never, { holdGrant: async () => undefined, holdKin: async () => undefined, holdSupersede: async () => undefined } as never);
     const restricted = expect.objectContaining({ secretsAllowlist: ['ANTHROPIC_API_KEY', 'SHOP_SIGNING_KEY'] });
 
     await jobs.create('proj_a', { description: 'go' } as never, RESTRICTED_JOB_TOKEN, 'corr');
@@ -232,7 +232,7 @@ describe('work started by a job with a secrets allowlist', () => {
     await expander.createRun('proj_a', 'release', { git_sha: 'abc' }, RESTRICTED_JOB_TOKEN);
 
     expect(jobsService.create).toHaveBeenCalledWith('proj_a', { description: 'go' }, 'user_owner', 'corr', restricted);
-    expect(jobsService.createBatch).toHaveBeenCalledWith('proj_a', {}, 'corr', 'user_owner', restricted);
+    expect(jobsService.createBatch).toHaveBeenCalledWith('proj_a', {}, 'corr', 'user_owner', restricted, RESTRICTED_JOB_TOKEN);
     expect(workflowsService.invoke).toHaveBeenCalledWith('proj_a', 'plain', {}, false, 'user_owner', restricted);
     expect(workflowsService.retry).toHaveBeenCalledWith('proj_a', {}, 'user_owner', restricted);
     expect(expanderService.expandPipeline).toHaveBeenCalledWith('proj_a', expect.anything(), 'user_owner', restricted);

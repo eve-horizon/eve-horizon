@@ -261,7 +261,32 @@ A profile stamped 1 to 4 runs this under `audit` until `strict` is set again.
 
 | Rule | Governs | Under `strict` |
 |---|---|---|
-| `jobs.family_scope` | Project | A job token reaches only the jobs of its own job family and the jobs linked to one of them by a dependency (either way). Every job gets its family when it is created, and keeps it: a job under a parent is in its parent's family; a job that a job token creates with no parent (a new job, a batch's jobs, a workflow run, a pipeline run's steps) is in the creating job's family; the steps of a pipeline run started any other way share the run's family; any other job starts its own. Any other job in the project gets 403 on every route that names it, whatever the method: `/jobs/:job_id` and the routes under it, `/projects/:id/jobs/:job_id/...`, the pipeline runs of other families (`/pipeline-runs/:runId/...`, `/projects/:id/pipelines/:name/runs/:runId`, `/projects/:id/runs/:runId`), and `job_attachments` URIs sent to `POST /orgs/:org_id/resources/resolve`. A job token adds a dependency only on a job it reaches, and a job under a parent only in its own family. Its project job lists (`/projects/:id/jobs`, `/ready`, `/blocked`) hold only its family's jobs, and org search (`/orgs/:org_id/search`) leaves out the attachments of jobs it does not reach. Under `audit` each is allowed and recorded with the reading job and the job, run or count; under `legacy`, allowed. A job token granted `jobs:admin` reaches every job in its project, and a job token never reached another project's jobs. Project events, threads and pipeline-run lists are not held by this rule. |
+| `jobs.family_scope` | Project | A job token acts only on the jobs and pipeline runs of its own job family, and only reads the jobs linked to its family by a dependency. Anything else in its project gets 403. Details below. |
+
+How families and the rule work:
+
+- **Families.** Every job gets its family when it is created, and keeps it:
+  - a job under a parent is in its parent's family;
+  - a job that a job token creates with no parent (a new job, a batch's jobs, a workflow run, a pipeline run's steps) is in the creating job's family;
+  - the steps of a pipeline run started any other way share the run's family;
+  - any other job starts its own.
+- **Its own family.** A job token may use every route that names one of its family's jobs or pipeline runs, whatever the method. This includes `/jobs/:job_id` and the routes under it, `/projects/:id/jobs/:job_id/...`, `/pipeline-runs/:runId/...`, `/projects/:id/pipelines/:name/runs/:runId` and `/projects/:id/runs/:runId`.
+- **Linked jobs.** A job linked to its family by a dependency, in either direction, it may only read: `GET`/`HEAD` of `/jobs/:job_id`, `/result`, `/wait` and `/attachments`, and its `job_attachments` URIs through `POST /orgs/:org_id/resources/resolve`. Its context, tree, dependencies, attempts and logs, and every write, need the family.
+- **Body and query values.** These must also name the token's own work:
+  - a dependency it adds must be on a job it may read;
+  - a job it adds under a parent must be in its own family;
+  - a workflow it retries (`root_job_id`) must be in its own family;
+  - a batch it replays by `idempotency_key` must be in its own family;
+  - an active run it would supersede by `dedupe_key` must be in its own family (a dedupe key only ever matches runs in its own project);
+  - a coordination thread (`coord:job:<id>`) must be its family's;
+  - a `job_id` a thread or conversation event route filters on or posts must be one it may read.
+- **No new permissions.** A workflow it invokes may not give its steps a permission the token lacks, `jobs:admin` included.
+- **Lists.** Under `strict`, its project job lists (`/projects/:id/jobs`, `/ready`, `/blocked`) and pipeline run lists (`/projects/:id/pipelines/:name/runs`) hold only its family's work. Org search (`/orgs/:org_id/search`), ingest records (`/projects/:id/ingest`, `/:ingest_id`, `/download`) and the org job list (`/orgs/:org_id/jobs`) leave out jobs it may not read.
+- **Other profiles.** Under `audit`, each of these is allowed and recorded with the reading job and the job, run, permissions or count. Under `legacy`, they are allowed.
+- **Exempt and out of scope.**
+  - A job token granted `jobs:admin` reaches every job in its project.
+  - A token minted for one project never reaches another project's jobs, and the org job list holds it to its own project.
+  - Project events, and threads other than coordination threads, are not held by this rule.
 
 ### Internal service keys
 

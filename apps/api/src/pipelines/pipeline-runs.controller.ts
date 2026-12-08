@@ -108,8 +108,9 @@ export class PipelineRunsController {
     @Param('name') pipelineName: string,
     @Query('limit', new DefaultValuePipe(10), ParseIntPipe) limit: number,
     @Query('offset', new DefaultValuePipe(0), ParseIntPipe) offset: number,
+    @CurrentUser() caller?: AuthUser,
   ): Promise<PipelineRunListResponse> {
-    return this.pipelineRunsService.listRuns(projectId, pipelineName, { limit, offset });
+    return this.pipelineRunsService.listRuns(projectId, pipelineName, { limit, offset }, caller);
   }
 
   @RequirePermission('pipelines:read')

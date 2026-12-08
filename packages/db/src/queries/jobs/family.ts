@@ -69,5 +69,15 @@ export function jobFamilyQueries(db: Db) {
       `;
       return row?.run_exists ? row.reached : null;
     },
+
+    /** A job of the project's batch with this idempotency key, or null when there is none. */
+    async jobOfBatch(projectId: string, idempotencyKey: string): Promise<string | null> {
+      const [row] = await db<{ id: string }[]>`
+        SELECT j.id FROM batch_jobs b JOIN jobs j ON j.batch_id = b.id
+        WHERE b.project_id = ${projectId} AND b.idempotency_key = ${idempotencyKey}
+        LIMIT 1
+      `;
+      return row?.id ?? null;
+    },
   };
 }

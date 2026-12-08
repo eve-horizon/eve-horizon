@@ -8,6 +8,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import postgres from 'postgres';
 import type { Db } from '../client.js';
 import { jobQueries } from './jobs.js';
+import { pipelineRunQueries } from './pipeline-runs.js';
 
 const testDbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
 
@@ -78,6 +79,7 @@ describe('job families', () => {
 
   afterAll(async () => {
     await db`DELETE FROM jobs WHERE project_id = ${project}`;
+    await db`DELETE FROM batch_jobs WHERE project_id = ${project}`;
     await db`DELETE FROM pipeline_runs WHERE project_id = ${project}`;
     await db`DELETE FROM projects WHERE id = ${project}`;
     await db`DELETE FROM orgs WHERE id = ${org}`;
@@ -179,6 +181,50 @@ describe('job families', () => {
       expect(await jobs.runReachedFrom(step.id, run)).toBe(true);
       expect(await jobs.runReachedFrom(outsider.id, run)).toBe(false);
       expect(await jobs.runReachedFrom(step.id, `prun_missing${suffix}`)).toBeNull();
+    });
+  });
+
+  describe('pipeline runs and batches', () => {
+    it('lists a pipeline\'s runs for one family, by their steps', async () => {
+      const runs = pipelineRunQueries(db);
+      const creator = await insertJob();
+      const ownRun = `prun_own${suffix}`;
+      const otherStockRun = `prun_oth${suffix}`;
+      const emptyRun = `prun_emp${suffix}`;
+      for (const id of [ownRun, otherStockRun, emptyRun]) {
+        await db`INSERT INTO pipeline_runs (id, project_id, pipeline_name) VALUES (${id}, ${project}, 'stock')`;
+      }
+      await insertJob({ runId: ownRun, createdBy: creator.id });
+      await insertJob({ runId: otherStockRun });
+
+      const own = await runs.listRuns({ project_id: project, pipeline_name: 'stock', family_id: creator.family_id });
+      expect(own.map((r) => r.id)).toEqual([ownRun]);
+      const whole = await runs.listRuns({ project_id: project, pipeline_name: 'stock', limit: 10 });
+      expect(Object.fromEntries(whole.map((r) => [r.id, r.family_id]))).toEqual({
+        [ownRun]: creator.family_id,
+        [otherStockRun]: otherStockRun,
+        [emptyRun]: null,
+      });
+    });
+
+    it('finds an active run by dedupe key in its own project only', async () => {
+      const runs = pipelineRunQueries(db);
+      const keyed = `prun_key${suffix}`;
+      await db`
+        INSERT INTO pipeline_runs (id, project_id, pipeline_name, status, dedupe_key)
+        VALUES (${keyed}, ${project}, 'stock', 'running', ${`pr:shop:${suffix}`})
+      `;
+      expect((await runs.findActiveRunByDedupeKey(`pr:shop:${suffix}`, project))?.id).toBe(keyed);
+      expect(await runs.findActiveRunByDedupeKey(`pr:shop:${suffix}`, `proj_elsewhere${suffix}`)).toBeNull();
+    });
+
+    it('finds a job of a batch by its idempotency key', async () => {
+      const batch = `batch_${suffix}`;
+      await db`INSERT INTO batch_jobs (id, project_id, idempotency_key) VALUES (${batch}, ${project}, 'restock-mon')`;
+      const node = await insertJob();
+      await db`UPDATE jobs SET batch_id = ${batch} WHERE id = ${node.id}`;
+      expect(await jobs.jobOfBatch(project, 'restock-mon')).toBe(node.id);
+      expect(await jobs.jobOfBatch(project, 'audit-mon')).toBeNull();
     });
   });
 

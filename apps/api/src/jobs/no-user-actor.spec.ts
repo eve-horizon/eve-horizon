@@ -138,7 +138,7 @@ beforeEach(() => {
 
 describe('jobs that work no user started creates store no actor', () => {
   it('on a workflow invoked with a no-user job token: the root and every step', async () => {
-    const controller = new WorkflowsController(new WorkflowsService(rawSql, access()), {} as never);
+    const controller = new WorkflowsController(new WorkflowsService(rawSql, access()), {} as never, { holdGrant: async () => undefined, holdKin: async () => undefined, holdSupersede: async () => undefined } as never);
 
     await controller.invoke('proj_shop', 'restock', {} as never, NO_USER_JOB_TOKEN);
 
@@ -177,7 +177,7 @@ describe('jobs that work no user started creates store no actor', () => {
   });
 
   it('on a workflow retry with a no-user job token', async () => {
-    const controller = new WorkflowsController(new WorkflowsService(retryDb(), access()), {} as never);
+    const controller = new WorkflowsController(new WorkflowsService(retryDb(), access()), {} as never, { holdGrant: async () => undefined, holdKin: async () => undefined, holdSupersede: async () => undefined } as never);
 
     await controller.retry('proj_shop', { root_job_id: 'shop-root', from_step: 'count' } as never, NO_USER_JOB_TOKEN);
 

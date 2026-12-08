@@ -768,7 +768,7 @@ export class PipelineExpanderService {
     // cancels nothing.
     const { run, createdJobs, relations } = await this.inWriteTransaction(async ({ jobs, runs }) => {
       if (request.dedupe_key) {
-        await this.cancelExistingRunForDedupeKey(runs, request.dedupe_key);
+        await this.cancelExistingRunForDedupeKey(runs, projectId, request.dedupe_key);
       }
       const run = await runs.createRun(runRow);
 
@@ -950,8 +950,8 @@ export class PipelineExpanderService {
     return pipeline;
   }
 
-  private async cancelExistingRunForDedupeKey(runs: RunStore, dedupeKey: string): Promise<void> {
-    const existingRun = await runs.findActiveRunByDedupeKey(dedupeKey);
+  private async cancelExistingRunForDedupeKey(runs: RunStore, projectId: string, dedupeKey: string): Promise<void> {
+    const existingRun = await runs.findActiveRunByDedupeKey(dedupeKey, projectId);
     if (!existingRun) {
       return;
     }

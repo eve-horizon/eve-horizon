@@ -18,6 +18,8 @@ export interface PipelineRun {
   dedupe_key: string | null;
   created_at: Date;
   updated_at: Date;
+  /** The job family of the run's steps (rule jobs.family_scope); set by listRuns only, null for a run with no steps. */
+  family_id?: string | null;
 }
 
 export interface PipelineStepRun {
@@ -46,6 +48,8 @@ export interface ListPipelineRunsOptions {
   pipeline_name: string;
   limit?: number;
   offset?: number;
+  /** Only runs whose steps are in this job family (rule jobs.family_scope). */
+  family_id?: string;
 }
 
 export function pipelineRunQueries(db: Db) {
@@ -102,10 +106,12 @@ export function pipelineRunQueries(db: Db) {
       return row ?? null;
     },
 
-    async findActiveRunByDedupeKey(dedupeKey: string): Promise<PipelineRun | null> {
+    /** The project's active run with this dedupe key: a key never reaches another project's runs. */
+    async findActiveRunByDedupeKey(dedupeKey: string, projectId: string): Promise<PipelineRun | null> {
       const [row] = await db<PipelineRun[]>`
         SELECT * FROM pipeline_runs
         WHERE dedupe_key = ${dedupeKey}
+          AND project_id = ${projectId}
           AND status NOT IN ('succeeded', 'failed', 'cancelled')
         ORDER BY created_at DESC
         LIMIT 1
@@ -128,9 +134,15 @@ export function pipelineRunQueries(db: Db) {
     async listRuns(options: ListPipelineRunsOptions): Promise<PipelineRun[]> {
       const limit = options.limit ?? 20;
       const offset = options.offset ?? 0;
+      const family = options.family_id ?? null;
+      // A run's steps share one family; a run with no steps has none.
       return db<PipelineRun[]>`
-        SELECT * FROM pipeline_runs
-        WHERE project_id = ${options.project_id} AND pipeline_name = ${options.pipeline_name}
+        SELECT * FROM (
+          SELECT pr.*, (SELECT s.family_id FROM jobs s WHERE s.run_id = pr.id LIMIT 1) AS family_id
+          FROM pipeline_runs pr
+          WHERE pr.project_id = ${options.project_id} AND pr.pipeline_name = ${options.pipeline_name}
+        ) runs
+        WHERE ${family}::text IS NULL OR runs.family_id = ${family}
         ORDER BY created_at DESC
         LIMIT ${limit} OFFSET ${offset}
       `;

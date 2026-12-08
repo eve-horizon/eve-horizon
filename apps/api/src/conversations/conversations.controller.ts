@@ -36,13 +36,17 @@ import type { AuthUser } from '../auth/auth.service.js';
 import { zodSchemaToOpenApi } from '../openapi.js';
 import { ZodValidationPipe } from '../pipes/zod-validation.pipe.js';
 import { ConversationsService } from './conversations.service.js';
+import { JobFamilyService } from '../auth/job-family.service.js';
 import { CurrentUser } from '../common/request-decorators.js';
 
 @ApiTags('conversations')
 @ApiBearerAuth()
 @Controller('projects/:project_id/conversations')
 export class ConversationsController {
-  constructor(private readonly conversationsService: ConversationsService) {}
+  constructor(
+    private readonly conversationsService: ConversationsService,
+    private readonly jobFamily: JobFamilyService,
+  ) {}
 
   @RequirePermission('chat:write')
   @Post()
@@ -126,6 +130,7 @@ export class ConversationsController {
     @Param('project_id') projectId: string,
     @Param('app_key') appKey: string,
     @Headers('last-event-id') lastEventId: string | undefined,
+    @CurrentUser() caller: AuthUser | undefined,
     @Query('app_id') appId?: string,
     @Query('kind') kind?: string,
     @Query('job_id') jobId?: string,
@@ -135,6 +140,7 @@ export class ConversationsController {
     @Query('after') after?: string,
     @Query('limit') limit?: string,
   ): Promise<Observable<MessageEvent>> {
+    if (jobId) await this.jobFamily.holdJob(caller, jobId);
     return this.conversationsService.streamEvents(projectId, appKey, appId, lastEventId, this.parseEventFilters({
       kind,
       jobId,
@@ -164,6 +170,7 @@ export class ConversationsController {
   async events(
     @Param('project_id') projectId: string,
     @Param('app_key') appKey: string,
+    @CurrentUser() caller: AuthUser | undefined,
     @Query('app_id') appId?: string,
     @Query('kind') kind?: string,
     @Query('job_id') jobId?: string,
@@ -173,6 +180,7 @@ export class ConversationsController {
     @Query('after') after?: string,
     @Query('limit') limit?: string,
   ): Promise<ConversationEventListResponse> {
+    if (jobId) await this.jobFamily.holdJob(caller, jobId);
     return this.conversationsService.events(projectId, appKey, {
       appId,
       ...this.parseEventFilters({
@@ -201,8 +209,10 @@ export class ConversationsController {
     @Param('project_id') projectId: string,
     @Param('app_key') appKey: string,
     @Body(new ZodValidationPipe(CreateConversationEventRequestSchema)) body: CreateConversationEventRequest,
+    @CurrentUser() caller: AuthUser | undefined,
     @Query('app_id') appId?: string,
   ): Promise<ConversationEventResponse> {
+    if (body.job_id) await this.jobFamily.holdJob(caller, body.job_id);
     return this.conversationsService.emitEvent(projectId, appKey, body, appId);
   }
 

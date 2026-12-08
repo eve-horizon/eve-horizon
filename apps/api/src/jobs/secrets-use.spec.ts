@@ -120,7 +120,7 @@ function services() {
   return {
     rbac,
     jobs: new JobsController(jobsService, rbac),
-    workflows: new WorkflowsController(workflowsService, rbac),
+    workflows: new WorkflowsController(workflowsService, rbac, { holdGrant: async () => undefined, holdKin: async () => undefined, holdSupersede: async () => undefined } as never),
   };
 }
 

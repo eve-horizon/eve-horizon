@@ -4,6 +4,8 @@ import { jobQueries, projectQueries, batchJobQueries, type JobHints, type JobGit
 import type { CreateBatchRequest, CreateBatchResponse, BatchValidateResponse, BatchValidationError } from '@eve/shared';
 import { generateBatchId, storedActor } from '@eve/shared';
 import type { WorkStartOptions } from '../auth/token-scope.js';
+import type { AuthUser } from '../auth/auth.types.js';
+import { JobFamilyService } from '../auth/job-family.service.js';
 
 /**
  * Batch job graph validation and atomic creation.
@@ -17,7 +19,10 @@ export class JobBatchService {
   private projects: ReturnType<typeof projectQueries>;
   private batchJobs: ReturnType<typeof batchJobQueries>;
 
-  constructor(@Inject('DB') private readonly db: Db) {
+  constructor(
+    @Inject('DB') private readonly db: Db,
+    @Inject(JobFamilyService) private readonly family?: JobFamilyService,
+  ) {
     this.jobs = jobQueries(db);
     this.projects = projectQueries(db);
     this.batchJobs = batchJobQueries(db);
@@ -148,6 +153,7 @@ export class JobBatchService {
     correlationId?: string,
     userId?: string,
     options: WorkStartOptions = {},
+    caller?: AuthUser,
   ): Promise<CreateBatchResponse> {
     // 1. Validate the graph
     const validation = await this.validateBatch(projectId, request);
@@ -166,6 +172,8 @@ export class JobBatchService {
 
     // 3. Check idempotency
     if (request.idempotency_key) {
+      // A job token replays only a batch of its own family (rule jobs.family_scope).
+      await this.family?.holdBatchReplay(caller, resolvedProjectId, request.idempotency_key);
       const existing = await this.batchJobs.findByIdempotencyKey(resolvedProjectId, request.idempotency_key);
       if (existing) {
         return this.reconstructBatchResult(existing.id, request);

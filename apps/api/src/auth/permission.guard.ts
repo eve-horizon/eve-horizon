@@ -9,7 +9,7 @@ import { Reflector } from '@nestjs/core';
 import { IS_PUBLIC_KEY } from './auth.decorator.js';
 import { AuthService, type AuthUser } from './auth.service.js';
 import { RbacService, type OwnedResourceKind } from './rbac.service.js';
-import { PERMISSION_KEY, SCOPE_NARROWED_KEY } from './permission.decorator.js';
+import { LINKED_JOB_READ_KEY, PERMISSION_KEY, SCOPE_NARROWED_KEY } from './permission.decorator.js';
 import { expandPermissions, hasAnyPermission, type Permission } from './permissions.js';
 import { isScopedToken, tokenMayAddressOrg, tokenMayAddressProject } from './token-scope.js';
 import { isAccountLevelPermission } from '@eve/shared';
@@ -78,8 +78,13 @@ export class PermissionGuard implements CanActivate {
       return true;
     }
 
+    const linkedJobRead = this.reflector.getAllAndOverride<boolean>(LINKED_JOB_READ_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]) ?? false;
+
     // Resolve effective permissions
-    const effective = await this.resolvePermissions(user, request, scopeNarrowed, required);
+    const effective = await this.resolvePermissions(user, request, scopeNarrowed, required, linkedJobRead);
 
     if (!hasAnyPermission(effective, required)) {
       throw new ForbiddenException(
@@ -110,15 +115,16 @@ export class PermissionGuard implements CanActivate {
     request: any,
     scopeNarrowed: boolean,
     required: readonly Permission[],
+    linkedJobRead = false,
   ): Promise<ReadonlySet<string>> {
     const projectId = extractProjectId(request);
     const resource = projectId ? undefined : extractResourceRef(request);
 
     if (isScopedToken(user)) {
       await this.assertTokenMayAddressRoute(user, request, projectId, resource);
-      // A job token reaches only its own job family, on project routes too
-      // (rule jobs.family_scope).
-      await this.jobFamily.holdRoute(user, request);
+      // A job token reaches only its own job family, on project routes too,
+      // and only reads a job linked to it (rule jobs.family_scope).
+      await this.jobFamily.holdRoute(user, request, linkedJobRead);
       return new Set(user.permissions ?? []);
     }
 

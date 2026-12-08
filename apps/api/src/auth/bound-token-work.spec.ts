@@ -188,11 +188,11 @@ describe('work started with an org-bound token', () => {
       const jobsService = { create: vi.fn(async () => ({})), createBatch: vi.fn(async () => ({})) };
       const jobs = new JobsController(jobsService as never, {} as never);
       const workflowsService = { invoke: vi.fn(async () => ({})), retry: vi.fn(async () => ({})) };
-      const workflows = new WorkflowsController(workflowsService as never, {} as never);
+      const workflows = new WorkflowsController(workflowsService as never, {} as never, { holdGrant: async () => undefined, holdKin: async () => undefined, holdSupersede: async () => undefined } as never);
       const runsService = { createRun: vi.fn(async () => ({ detail: {}, pipeline: {} })) };
       const runs = new PipelineRunsController(runsService as never);
       const expanderService = { expandPipeline: vi.fn(async () => ({})) };
-      const expander = new PipelineExpanderController(expanderService as never);
+      const expander = new PipelineExpanderController(expanderService as never, { holdGrant: async () => undefined, holdKin: async () => undefined, holdSupersede: async () => undefined } as never);
       const environmentsService = { deploy: vi.fn(async () => ({})) };
       const environments = new EnvironmentsController(environmentsService as never, {} as never, {} as never);
       const marked = { userSecretsExcluded: true };
@@ -207,7 +207,7 @@ describe('work started with an org-bound token', () => {
 
       // Job create and workflow invoke also pass who started the work (rule secrets.use).
       expect(jobsService.create).toHaveBeenCalledWith('proj_a', { description: 'go' }, 'user_bot', 'corr', { ...marked, startedBy: BOUND_BOT });
-      expect(jobsService.createBatch).toHaveBeenCalledWith('proj_a', {}, 'corr', 'user_bot', marked);
+      expect(jobsService.createBatch).toHaveBeenCalledWith('proj_a', {}, 'corr', 'user_bot', marked, BOUND_BOT);
       expect(workflowsService.invoke).toHaveBeenCalledWith('proj_a', 'plain', {}, false, 'user_bot', { ...marked, startedBy: BOUND_BOT });
       expect(workflowsService.retry).toHaveBeenCalledWith('proj_a', {}, 'user_bot', marked);
       expect(runsService.createRun).toHaveBeenCalledWith('proj_a', 'release', {}, 'async', { actorUserId: 'user_bot', userSecretsExcluded: true });

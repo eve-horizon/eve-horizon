@@ -24,6 +24,7 @@ import {
 } from './pipeline-expander.service.js';
 import { CurrentUser } from '../common/request-decorators.js';
 import { workStartOptions } from '../auth/token-scope.js';
+import { JobFamilyService } from '../auth/job-family.service.js';
 import type { AuthUser } from '../auth/auth.types.js';
 
 // ============================================================================
@@ -109,6 +110,7 @@ export const JobListResponseSchema = z.object({
 export class PipelineExpanderController {
   constructor(
     private readonly pipelineExpanderService: PipelineExpanderService,
+    private readonly jobFamily: JobFamilyService,
   ) {}
 
   @RequirePermission('pipelines:write')
@@ -146,6 +148,8 @@ export class PipelineExpanderController {
       dedupe_key: body.dedupe_key,
       dry_run: body.dry_run,
     };
+    // A dedupe key cancels the run it supersedes: a job token's only (rule jobs.family_scope).
+    await this.jobFamily.holdSupersede(caller, body.dedupe_key);
     return this.pipelineExpanderService.expandPipeline(projectId, request, caller?.user_id, workStartOptions(caller));
   }
 

@@ -685,7 +685,7 @@ export class JobsService {
     const parent = await this.requireJobInProject(parentId, await this.resolveProject(projectId));
     await this.assertMayAddUnder(parent, caller);
     // The new job joins its parent's family (rule jobs.family_scope).
-    await this.family?.holdParent(caller, parent.id);
+    await this.family?.holdKin(caller, parent.id, 'add a job under');
   }
 
   /**
@@ -2393,8 +2393,9 @@ export class JobsService {
     correlationId?: string,
     userId?: string,
     options: WorkStartOptions = {},
+    caller?: AuthUser,
   ): Promise<CreateBatchResponse> {
-    return this.jobBatchService.createBatch(projectId, request, correlationId, userId, options);
+    return this.jobBatchService.createBatch(projectId, request, correlationId, userId, options, caller);
   }
 
   // --------------------------------------------------------------------------
