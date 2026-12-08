@@ -261,7 +261,7 @@ A profile stamped 1 to 4 runs this under `audit` until `strict` is set again.
 
 | Rule | Governs | Under `strict` |
 |---|---|---|
-| `jobs.family_scope` | Project | A job token acts only on the jobs and pipeline runs of its own job family, and only reads the jobs linked to its family by a dependency. Anything else in its project gets 403. Details below. |
+| `jobs.family_scope` | Project | A job token acts only on the jobs, pipeline runs and coordination threads of its own job family, and only reads the jobs linked to its family by a dependency. Anything else in its project gets 403. Details below. |
 
 How families and the rule work:
 
@@ -278,15 +278,15 @@ How families and the rule work:
   - a workflow it retries (`root_job_id`) must be in its own family;
   - a batch it replays by `idempotency_key` must be in its own family;
   - an active run it would supersede by `dedupe_key` must be in its own family (a dedupe key only ever matches runs in its own project);
-  - a coordination thread (`coord:job:<id>`) must be its family's;
-  - a `job_id` a thread or conversation event route filters on or posts must be one it may read.
-- **No new permissions.** A workflow it invokes may not give its steps a permission the token lacks, `jobs:admin` included.
-- **Lists.** Under `strict`, its project job lists (`/projects/:id/jobs`, `/ready`, `/blocked`) and pipeline run lists (`/projects/:id/pipelines/:name/runs`) hold only its family's work. Org search (`/orgs/:org_id/search`), ingest records (`/projects/:id/ingest`, `/:ingest_id`, `/download`) and the org job list (`/orgs/:org_id/jobs`) leave out jobs it may not read.
+  - an event it posts to a thread or app conversation with a `job_id` must name a job of its own family.
+- **Coordination threads.** A coordination thread (`coord:job:<id>`) belongs to its job's family, on every route that reaches it: `/threads/:thread_id/...`, `/orgs/:org_id/threads/:thread_id/...`, and `thread_key` on `/projects/:id/chat/route` and `/simulate`.
+- **No new permissions.** A workflow invocation may not ask for a step permission the token lacks, `jobs:admin` included. Permissions the manifest declares are the project's choice, judged against the actor user as before.
+- **Lists.** Under `strict`, its project job lists (`/projects/:id/jobs`, `/ready`, `/blocked`) and pipeline run lists (`/projects/:id/pipelines/:name/runs`) hold only its family's work. A run is its family's if any of its steps is. Org search (`/orgs/:org_id/search`) and the org job list (`/orgs/:org_id/jobs`) leave out jobs it may not read. Thread lists (`/projects/:id/threads`, `/orgs/:org_id/threads`) leave out other families' coordination threads.
 - **Other profiles.** Under `audit`, each of these is allowed and recorded with the reading job and the job, run, permissions or count. Under `legacy`, they are allowed.
 - **Exempt and out of scope.**
   - A job token granted `jobs:admin` reaches every job in its project.
-  - A token minted for one project never reaches another project's jobs, and the org job list holds it to its own project.
-  - Project events, and threads other than coordination threads, are not held by this rule.
+  - A token minted for one project never reaches another project's jobs; the org job and thread lists hold it to its own project.
+  - Project data is not held by this rule. That covers project events, chat threads and app conversations (shared by the project's jobs, so their events are readable whatever job they name), ingest records, and environment operations such as reset.
 
 ### Internal service keys
 

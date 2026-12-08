@@ -37,10 +37,11 @@ function coordinationJobOf(threadKey: string | null | undefined): string | null 
  * A job token acts on, and reads everything about, the jobs and pipeline
  * runs of its own family. A job linked to its family by a dependency it may
  * only read: that job's record, result and attachments (routes marked
- * `@LinkedJobRead`), with GET or HEAD. Anything else in its project is
- * allowed and recorded under `audit`, and refused with 403 under `strict`.
- * Its project job and run lists show only its family under `strict`, and the
- * work it starts carries no permission it does not hold.
+ * `@LinkedJobRead`), with GET or HEAD. A coordination thread belongs to its
+ * job's family. Anything else in its project is allowed and recorded under
+ * `audit`, and refused with 403 under `strict`. Its project job and run lists
+ * show only its family under `strict`, and a workflow it invokes may not ask
+ * for a permission it does not hold.
  */
 @Injectable()
 export class JobFamilyService {
@@ -132,20 +133,25 @@ export class JobFamilyService {
 
   /**
    * Hold a job token to a thread: a coordination thread (`coord:job:<id>`)
-   * belongs to its job's family, and a `job_id` it names (an event filter, a
-   * posted event) must be one the token may read.
+   * belongs to its job's family. Other threads (chat, app conversations) are
+   * shared by the project's jobs and are not held.
    */
-  async holdThread(caller: AuthUser | undefined, thread: { key?: string | null }, jobId?: string | null): Promise<void> {
-    if (!familyReader(caller)) return;
+  async holdThread(caller: AuthUser | undefined, thread: { key?: string | null }): Promise<void> {
     const coordinated = coordinationJobOf(thread.key);
     if (coordinated) await this.holdKin(caller, coordinated, 'use the coordination thread of');
-    if (jobId) await this.holdJob(caller, jobId);
+  }
+
+  /** Of threads, those a job token may use: coordination threads of other families are dropped under `strict`. */
+  keepThreads<T extends { key?: string | null }>(caller: AuthUser | undefined, threads: T[]): Promise<T[]> {
+    return this.keepReached(caller, threads, (thread) => coordinationJobOf(thread.key), 'family');
   }
 
   /**
-   * Hold a job token to granting only permissions it holds itself: the work
-   * it starts (a workflow invocation's step tokens) may not reach further
-   * than the job that started it, `jobs:admin` included.
+   * Hold a job token to asking only for permissions it holds itself: the
+   * permissions a workflow invocation asks for its step tokens may not reach
+   * further than the job that invoked it, `jobs:admin` included. Permissions
+   * the manifest declares are the project's choice and are judged against the
+   * actor user as before.
    */
   async holdGrant(caller: AuthUser | undefined, permissions: readonly string[] | null | undefined, what: string): Promise<void> {
     const reader = familyReader(caller);
@@ -190,17 +196,25 @@ export class JobFamilyService {
   }
 
   /**
-   * Of rows that may belong to jobs (search results, ingest records), those
-   * a job token may read. Rows of jobs it does not reach are dropped under
+   * Of rows that may belong to jobs (search results, org job lists, threads),
+   * those a job token may read (`reach: 'read'`: its family and linked jobs)
+   * or use (`'family'`: its family only). Rows of other jobs are dropped under
    * `strict`, and kept and recorded under `audit`. Rows with no job are kept.
    */
-  async keepReached<T>(caller: AuthUser | undefined, rows: T[], jobIdOf: (row: T) => string | null | undefined): Promise<T[]> {
+  async keepReached<T>(
+    caller: AuthUser | undefined,
+    rows: T[],
+    jobIdOf: (row: T) => string | null | undefined,
+    reach: 'read' | 'family' = 'read',
+  ): Promise<T[]> {
     const reader = familyReader(caller);
     if (!reader || !caller?.project_id) return rows;
     const ids = [...new Set(rows.map(jobIdOf).filter((id): id is string => Boolean(id) && !isSelfOrBelow(reader, id!)))];
     if (ids.length === 0) return rows;
     const reached = new Set(
-      (await this.jobs.reachFrom(reader, ids)).filter((reach) => reach.kin || reach.linked).map((reach) => reach.id),
+      (await this.jobs.reachFrom(reader, ids))
+        .filter((job) => job.kin || (reach === 'read' && job.linked))
+        .map((job) => job.id),
     );
     const outside = new Set(ids.filter((id) => !reached.has(id)));
     if (outside.size === 0) return rows;

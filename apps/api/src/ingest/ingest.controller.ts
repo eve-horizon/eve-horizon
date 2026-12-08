@@ -21,17 +21,13 @@ import {
 import { RequirePermission } from '../auth/permission.decorator.js';
 import type { AuthUser } from '../auth/auth.service.js';
 import { IngestService } from './ingest.service.js';
-import { JobFamilyService } from '../auth/job-family.service.js';
 import { CurrentUser } from '../common/request-decorators.js';
 
 @ApiTags('ingest')
 @ApiBearerAuth()
 @Controller('projects/:project_id/ingest')
 export class IngestController {
-  constructor(
-    private readonly service: IngestService,
-    private readonly jobFamily: JobFamilyService,
-  ) {}
+  constructor(private readonly service: IngestService) {}
 
   @RequirePermission('projects:write')
   @Post()
@@ -87,11 +83,8 @@ export class IngestController {
     @Query('status') status?: string,
     @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit?: number,
     @Query('offset', new DefaultValuePipe(0), ParseIntPipe) offset?: number,
-    @CurrentUser() caller?: AuthUser,
   ) {
-    const listed = await this.service.list(projectId, { status, limit, offset });
-    // A job token sees the records of jobs it may read (rule jobs.family_scope).
-    return { ...listed, items: await this.jobFamily.keepReached(caller, listed.items, (item) => item.job_id) };
+    return this.service.list(projectId, { status, limit, offset });
   }
 
   @RequirePermission('projects:read')
@@ -102,9 +95,7 @@ export class IngestController {
   async show(
     @Param('project_id') projectId: string,
     @Param('ingest_id') ingestId: string,
-    @CurrentUser() caller?: AuthUser,
   ) {
-    await this.holdIngest(caller, projectId, ingestId);
     return this.service.findById(projectId, ingestId);
   }
 
@@ -117,17 +108,8 @@ export class IngestController {
     @Param('project_id') projectId: string,
     @Param('ingest_id') ingestId: string,
     @Res() res: { status(code: number): { redirect(url: string): void } },
-    @CurrentUser() caller?: AuthUser,
   ) {
-    await this.holdIngest(caller, projectId, ingestId);
     const url = await this.service.getDownloadUrl(projectId, ingestId);
     res.status(302).redirect(url);
-  }
-
-  /** A job token reaches an ingest record only through a job it may read (rule jobs.family_scope). */
-  private async holdIngest(caller: AuthUser | undefined, projectId: string, ingestId: string): Promise<void> {
-    if (!caller?.is_job_token) return;
-    const jobId = await this.service.jobIdOf(projectId, ingestId);
-    if (jobId) await this.jobFamily.holdJob(caller, jobId);
   }
 }

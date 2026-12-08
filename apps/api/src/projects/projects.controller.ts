@@ -79,6 +79,7 @@ import { zodSchemaToOpenApi } from '../openapi.js';
 import { RequirePermission, ScopeNarrowed } from '../auth/permission.decorator.js';
 import { CurrentUser } from '../common/request-decorators.js';
 import type { AuthUser } from '../auth/auth.types.js';
+import { JobFamilyService } from '../auth/job-family.service.js';
 import { heldScope } from '../auth/token-scope.js';
 
 
@@ -86,7 +87,10 @@ import { heldScope } from '../auth/token-scope.js';
 @ApiBearerAuth()
 @Controller('projects')
 export class ProjectsController {
-  constructor(private readonly projectsService: ProjectsService) {}
+  constructor(
+    private readonly projectsService: ProjectsService,
+    private readonly jobFamily: JobFamilyService,
+  ) {}
 
   @RequirePermission('projects:create')
   @Post()
@@ -393,8 +397,11 @@ export class ProjectsController {
     @Param('project_id') projectId: string,
     @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit?: number,
     @Query('offset', new DefaultValuePipe(0), ParseIntPipe) offset?: number,
+    @CurrentUser() caller?: AuthUser,
   ): Promise<ThreadListResponse> {
-    return this.projectsService.listThreads(projectId, { limit, offset });
+    const listed = await this.projectsService.listThreads(projectId, { limit, offset });
+    // A job token sees no other family's coordination threads (rule jobs.family_scope).
+    return { ...listed, threads: await this.jobFamily.keepThreads(caller, listed.threads) };
   }
 
   @RequirePermission('projects:read')

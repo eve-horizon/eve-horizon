@@ -5,7 +5,6 @@ import {
   Query,
   DefaultValuePipe,
   ParseIntPipe,
-  ForbiddenException,
 } from '@nestjs/common';
 import {
   ApiOkResponse,
@@ -71,15 +70,13 @@ export class OrgQueriesController {
     // A token minted for one project lists that project's jobs only, and a
     // job token those it may read (rule jobs.family_scope).
     const ownProject = caller && isScopedToken(caller) ? caller.project_id : undefined;
-    if (ownProject && projectId && projectId !== ownProject) {
-      throw new ForbiddenException('A token minted for a project lists only its own project\'s jobs');
-    }
     const listed = await this.orgQueriesService.findJobs(
       orgId,
-      { status, agent_slug: agentSlug, project_id: ownProject ?? projectId, limit, cursor },
+      { status, agent_slug: agentSlug, project_id: projectId ?? ownProject ?? undefined, limit, cursor },
       caller?.is_admin ? undefined : caller?.user_id,
     );
-    return { ...listed, items: await this.jobFamily.keepReached(caller, listed.items, (item) => item.id) };
+    const inProject = ownProject ? listed.items.filter((item) => item.project_id === ownProject) : listed.items;
+    return { ...listed, items: await this.jobFamily.keepReached(caller, inProject, (item) => item.id) };
   }
 
   // --------------------------------------------------------------------------

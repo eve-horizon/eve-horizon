@@ -130,7 +130,6 @@ export class ConversationsController {
     @Param('project_id') projectId: string,
     @Param('app_key') appKey: string,
     @Headers('last-event-id') lastEventId: string | undefined,
-    @CurrentUser() caller: AuthUser | undefined,
     @Query('app_id') appId?: string,
     @Query('kind') kind?: string,
     @Query('job_id') jobId?: string,
@@ -140,7 +139,6 @@ export class ConversationsController {
     @Query('after') after?: string,
     @Query('limit') limit?: string,
   ): Promise<Observable<MessageEvent>> {
-    if (jobId) await this.jobFamily.holdJob(caller, jobId);
     return this.conversationsService.streamEvents(projectId, appKey, appId, lastEventId, this.parseEventFilters({
       kind,
       jobId,
@@ -170,7 +168,6 @@ export class ConversationsController {
   async events(
     @Param('project_id') projectId: string,
     @Param('app_key') appKey: string,
-    @CurrentUser() caller: AuthUser | undefined,
     @Query('app_id') appId?: string,
     @Query('kind') kind?: string,
     @Query('job_id') jobId?: string,
@@ -180,7 +177,6 @@ export class ConversationsController {
     @Query('after') after?: string,
     @Query('limit') limit?: string,
   ): Promise<ConversationEventListResponse> {
-    if (jobId) await this.jobFamily.holdJob(caller, jobId);
     return this.conversationsService.events(projectId, appKey, {
       appId,
       ...this.parseEventFilters({
@@ -212,7 +208,8 @@ export class ConversationsController {
     @CurrentUser() caller: AuthUser | undefined,
     @Query('app_id') appId?: string,
   ): Promise<ConversationEventResponse> {
-    if (body.job_id) await this.jobFamily.holdJob(caller, body.job_id);
+    // An event is posted only for a job of the token's own family (rule jobs.family_scope).
+    if (body.job_id) await this.jobFamily.holdKin(caller, body.job_id, 'post an event for');
     return this.conversationsService.emitEvent(projectId, appKey, body, appId);
   }
 

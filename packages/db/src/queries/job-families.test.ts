@@ -207,6 +207,23 @@ describe('job families', () => {
       });
     });
 
+    it('lists a run for every family one of its steps is in, and names its first step\'s family', async () => {
+      const runs = pipelineRunQueries(db);
+      const creator = await insertJob();
+      const mixedRun = `prun_mix${suffix}`;
+      await db`INSERT INTO pipeline_runs (id, project_id, pipeline_name) VALUES (${mixedRun}, ${project}, 'mixed')`;
+      await insertJob({ runId: mixedRun, createdBy: creator.id });
+      // A step added later by someone else (a person's rerun) is in the run's own family.
+      await db`SELECT pg_sleep(0.01)`;
+      await insertJob({ runId: mixedRun });
+      for (const familyId of [creator.family_id, mixedRun]) {
+        const listed = await runs.listRuns({ project_id: project, pipeline_name: 'mixed', family_id: familyId });
+        expect(listed.map((r) => r.id)).toEqual([mixedRun]);
+        expect(listed[0].family_id).toBe(creator.family_id);
+      }
+      expect(await jobs.runReachedFrom(creator.id, mixedRun)).toBe(true);
+    });
+
     it('finds an active run by dedupe key in its own project only', async () => {
       const runs = pipelineRunQueries(db);
       const keyed = `prun_key${suffix}`;

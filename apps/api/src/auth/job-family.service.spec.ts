@@ -234,17 +234,34 @@ describe('JobFamilyService.holdSupersede and holdBatchReplay', () => {
   });
 });
 
-describe('JobFamilyService.holdThread', () => {
-  it('holds a coordination thread to its job\'s family, and a job the thread route names', async () => {
+describe('JobFamilyService.holdThread and keepThreads', () => {
+  it('holds a coordination thread to its job\'s family, and leaves other threads to the project', async () => {
     const { family } = setup('strict');
     const token = tokenFor('shop-11111111.1');
     await expect(family.holdThread(token, { key: 'coord:job:shop-11111111' })).resolves.toBeUndefined();
     await expect(family.holdThread(token, { key: 'coord:job:shop-22222222' })).rejects.toThrow(
       /may not use the coordination thread of job shop-22222222/,
     );
-    await expect(family.holdThread(token, { key: 'slack:C123' })).resolves.toBeUndefined();
-    await expect(family.holdThread(token, { key: 'slack:C123' }, 'shop-22222222')).rejects.toBeInstanceOf(ForbiddenException);
+    // A linked job's coordination thread is not its to use.
+    await expect(family.holdThread(tokenFor('shop-11111111.2'), { key: 'coord:job:shop-44444444' })).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(family.holdThread(token, { key: 'slack:T1:C123' })).resolves.toBeUndefined();
+    await expect(family.holdThread(token, { key: undefined })).resolves.toBeUndefined();
     await expect(family.holdThread({ user_id: 'user_actor' }, { key: 'coord:job:shop-22222222' })).resolves.toBeUndefined();
+  });
+
+  it('drops other families\' coordination threads from a list under strict, linked ones included', async () => {
+    const { family, findings } = setup('strict');
+    const threads = [
+      { id: 'thr_own', key: 'coord:job:shop-11111111' },
+      { id: 'thr_other', key: 'coord:job:shop-22222222' },
+      { id: 'thr_linked', key: 'coord:job:shop-44444444' },
+      { id: 'thr_chat', key: 'slack:T1:C123' },
+    ];
+    const kept = await family.keepThreads(tokenFor('shop-11111111.2'), threads);
+    expect(kept.map((thread) => thread.id)).toEqual(['thr_own', 'thr_chat']);
+    expect(findings[0].detail).toEqual({ reader_job_id: 'shop-11111111.2', other_family_jobs_found: 2 });
+    const audit = setup('audit');
+    expect(await audit.family.keepThreads(tokenFor('shop-11111111.2'), threads)).toBe(threads);
   });
 });
 

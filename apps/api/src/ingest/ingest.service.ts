@@ -278,12 +278,6 @@ export class IngestService {
     };
   }
 
-  /** The job that processes an ingest record, if any. */
-  async jobIdOf(projectId: string, ingestId: string): Promise<string | null> {
-    const record = await this.ingests.findById(ingestId);
-    return record && record.project_id === projectId ? record.job_id ?? null : null;
-  }
-
   async getDownloadUrl(projectId: string, ingestId: string): Promise<string> {
     const record = await this.ingests.findById(ingestId);
     if (!record || record.project_id !== projectId) {
