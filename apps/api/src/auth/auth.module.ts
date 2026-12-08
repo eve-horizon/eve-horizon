@@ -24,6 +24,7 @@ import { RbacService } from './rbac.service.js';
 import { AccessService } from './access.service.js';
 import { ScopedAccessService } from './scoped-access.service.js';
 import { PermissionGuard } from './permission.guard.js';
+import { JobFamilyService } from './job-family.service.js';
 import { AppAuthPolicyService } from './app-auth-policy.service.js';
 import { IdentityProviderRegistry, SshIdentityProvider, NostrIdentityProvider } from './providers/index.js';
 import { MailerModule } from '../mailer/mailer.module.js';
@@ -54,6 +55,7 @@ const MAGIC_LINK_WRAP_RETENTION_MS = 24 * 60 * 60 * 1000; // 24 hours
     AccessService,
     ScopedAccessService,
     AppAuthPolicyService,
+    JobFamilyService,
     SsoSessionService,
     IdentityProviderRegistry,
     SshIdentityProvider,
@@ -67,7 +69,7 @@ const MAGIC_LINK_WRAP_RETENTION_MS = 24 * 60 * 60 * 1000; // 24 hours
       useClass: PermissionGuard,
     },
   ],
-  exports: [AuthService, RbacService, AccessService, ScopedAccessService, AppAuthPolicyService, IdentityProviderRegistry],
+  exports: [AuthService, RbacService, AccessService, ScopedAccessService, AppAuthPolicyService, JobFamilyService, IdentityProviderRegistry],
 })
 export class AuthModule implements OnModuleInit, OnModuleDestroy {
   private replayPurgeTimer?: ReturnType<typeof setInterval>;

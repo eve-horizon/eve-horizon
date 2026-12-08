@@ -75,7 +75,8 @@ function controllers() {
   return {
     docs, fs,
     docRoutes: ctor(OrgDocumentsController, docs, scoped),
-    memoryRoutes: ctor(AgentMemoryController, memory, scoped, rbac),
+    // The family rule (jobs.family_scope) is covered in job-family.service.spec.ts.
+    memoryRoutes: ctor(AgentMemoryController, memory, scoped, rbac, { holdJob: async () => undefined, keepReached: async (_caller: unknown, rows: unknown[]) => rows }),
     fsRoutes: ctor(OrgFsSyncController, fs, scoped),
   };
 }

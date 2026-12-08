@@ -55,7 +55,7 @@ function createGuard(options: {
       return undefined;
     }),
   };
-  const guard = new PermissionGuard(authService as any, rbacService as any, reflector as any);
+  const guard = new PermissionGuard(authService as any, rbacService as any, reflector as any, { holdRoute: async () => undefined } as never);
   return { guard, rbacService };
 }
 

@@ -71,7 +71,7 @@ describe('profile stamps', () => {
   });
 
   it('places the P5 rule in rule set 5, which a rule-set-4 strict runs under audit', () => {
-    const rule = 'jobs.token_read_scope';
+    const rule = 'jobs.family_scope';
     expect(securityRuleSet(rule)).toBe(5);
     expect(resolveSecurityProfile({ project: 'strict', projectRuleset: 4 }, rule)).toBe('audit');
     expect(resolveSecurityProfile({ project: 'strict', projectRuleset: 5 }, rule)).toBe('strict');

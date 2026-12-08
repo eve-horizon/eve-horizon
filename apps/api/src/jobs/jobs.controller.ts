@@ -190,7 +190,7 @@ export class JobsController {
     @Query('offset', new DefaultValuePipe(0), ParseIntPipe) offset?: number,
     @CurrentUser() caller?: AuthUser,
   ): Promise<JobListResponse> {
-    return this.jobsService.scopeListToCaller(caller, await this.jobsService.list(projectId, {
+    return this.jobsService.list(projectId, {
       phase: phase as any,
       assignee,
       priority: priority ? parseInt(priority, 10) : undefined,
@@ -203,7 +203,7 @@ export class JobsController {
       failureDisposition,
       limit,
       offset,
-    }));
+    }, caller);
   }
 
   @RequirePermission('jobs:read')
@@ -222,7 +222,7 @@ export class JobsController {
     @Query('limit', new DefaultValuePipe(10), ParseIntPipe) limit?: number,
     @CurrentUser() caller?: AuthUser,
   ): Promise<JobListResponse> {
-    return this.jobsService.scopeListToCaller(caller, await this.jobsService.getReadyJobs(projectId, { assignee, limit }));
+    return this.jobsService.getReadyJobs(projectId, { assignee, limit }, caller);
   }
 
   @RequirePermission('jobs:read')
@@ -237,7 +237,7 @@ export class JobsController {
     @Param('project_id') projectId: string,
     @CurrentUser() caller?: AuthUser,
   ): Promise<JobListResponse> {
-    return this.jobsService.scopeListToCaller(caller, await this.jobsService.getBlockedJobs(projectId));
+    return this.jobsService.getBlockedJobs(projectId, caller);
   }
 
   // ==========================================================================

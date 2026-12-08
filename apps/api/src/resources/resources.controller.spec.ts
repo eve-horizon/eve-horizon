@@ -33,6 +33,8 @@ describe('ResourcesController', () => {
         getResourceProjectContext: vi.fn(async () => ({ project_id: 'proj_1', org_id: 'org_1' })),
         requireProjectAccessFromOrgRoute: vi.fn(async () => undefined),
       } as never,
+      // The family rule is covered in auth/job-family.service.spec.ts.
+      { holdJob: vi.fn(async () => undefined) } as never,
     );
   });
 

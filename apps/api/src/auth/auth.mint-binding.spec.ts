@@ -141,7 +141,7 @@ function guardAllows(
       return undefined;
     }),
   };
-  const guard = new PermissionGuard({ isEnabled: () => true } as never, rbacService, reflector as never);
+  const guard = new PermissionGuard({ isEnabled: () => true } as never, rbacService, reflector as never, { holdRoute: async () => undefined } as never);
   return guard.canActivate({
     switchToHttp: () => ({
       getRequest: () => ({

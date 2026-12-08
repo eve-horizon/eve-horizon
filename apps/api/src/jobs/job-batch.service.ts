@@ -255,6 +255,7 @@ export class JobBatchService {
         target: node.target ?? null,
         resource_refs: node.resource_refs ?? [],
         content_hash: null,
+        created_by_job_id: options.createdByJobId ?? null,
         actor_user_id: storedActor(userId),
         user_secrets_excluded: options.userSecretsExcluded ?? false,
         secrets_allowlist: options.secretsAllowlist ?? null,

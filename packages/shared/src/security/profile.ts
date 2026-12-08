@@ -36,7 +36,7 @@ export const SECURITY_NEW_PROJECT_PROFILE_SETTING = 'security.new_project_profil
 
 /**
  * The rule set of each rule: the release step that brought it (P1 is 1, P2
- * is 2, P3 is 3, P4 is 4). New behaviour gets a new rule id, never a wider
+ * is 2, P3 is 3, P4 is 4, P5 is 5). New behaviour gets a new rule id, never a wider
  * meaning for an old one, so a stamp keeps what it covered. A rule not
  * listed counts as 1.
  */
@@ -92,7 +92,7 @@ export const SECURITY_RULESETS: Readonly<Record<string, number>> = {
   // P4
   'manifest.approval_unenforced': 4,
   // P5
-  'jobs.token_read_scope': 5,
+  'jobs.family_scope': 5,
 };
 
 /** The rule set a `strict` profile set now is stamped with. */

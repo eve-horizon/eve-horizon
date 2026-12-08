@@ -255,13 +255,13 @@ A profile stamped 1, 2 or 3 runs these under `audit` until `strict` is set again
 |---|---|---|
 | `manifest.approval_unenforced` | Project | Manifest sync refuses (400) a manifest whose `environments.<env>.approval` asks for a gate (any value but `none`, in any case, or blank), with "Environment approval gates are not enforced by Eve. Remove `approval` from environments.<env>." Eve has no deploy approval gate: deploys to the environment never waited for a person. Under `audit` the manifest syncs with that text in its warnings and the environments are recorded; under `legacy`, the warning only. |
 
-### Rule set 5 (0.1.336)
+### Rule set 5 (0.1.351)
 
 A profile stamped 1 to 4 runs this under `audit` until `strict` is set again.
 
 | Rule | Governs | Under `strict` |
 |---|---|---|
-| `jobs.token_read_scope` | Project | A job token reads (GET) only the jobs of its own job tree, its root and every job under it, parents and siblings included (job ids are hierarchical: `proj-1a2b3c4d.2.1` is in the tree of `proj-1a2b3c4d`), and the other steps of its own pipeline run. Any other job in its project gets 403 on `/jobs/:job_id` and every route under it (attempts, logs, results, receipts, streams). Under `audit` the read is allowed and recorded with the reader and the job; under `legacy`, allowed. A job token never reached another project's jobs. Writes are held by their own rules (`jobs.run_step_change`, `jobs.dependency_change`). |
+| `jobs.family_scope` | Project | A job token reaches only the jobs of its own job family and the jobs linked to one of them by a dependency (either way). Every job gets its family when it is created, and keeps it: a job under a parent is in its parent's family; a job that a job token creates with no parent (a new job, a batch's jobs, a workflow run, a pipeline run's steps) is in the creating job's family; the steps of a pipeline run started any other way share the run's family; any other job starts its own. Any other job in the project gets 403 on every route that names it, whatever the method: `/jobs/:job_id` and the routes under it, `/projects/:id/jobs/:job_id/...`, the pipeline runs of other families (`/pipeline-runs/:runId/...`, `/projects/:id/pipelines/:name/runs/:runId`, `/projects/:id/runs/:runId`), and `job_attachments` URIs sent to `POST /orgs/:org_id/resources/resolve`. A job token adds a dependency only on a job it reaches, and a job under a parent only in its own family. Its project job lists (`/projects/:id/jobs`, `/ready`, `/blocked`) hold only its family's jobs, and org search (`/orgs/:org_id/search`) leaves out the attachments of jobs it does not reach. Under `audit` each is allowed and recorded with the reading job and the job, run or count; under `legacy`, allowed. A job token granted `jobs:admin` reaches every job in its project, and a job token never reached another project's jobs. Project events, threads and pipeline-run lists are not held by this rule. |
 
 ### Internal service keys
 

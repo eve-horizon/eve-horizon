@@ -35,6 +35,7 @@ export function jobSchedulingQueries(db: Db) {
     ): Promise<Job[]> {
       const assignee = options?.assignee ?? null;
       const limit = options?.limit ?? 10;
+      const family = options?.familyId ?? null;
 
       // If assignee is explicitly null, only return unassigned jobs
       if (assignee === null) {
@@ -43,6 +44,7 @@ export function jobSchedulingQueries(db: Db) {
           FROM jobs j
           JOIN projects p ON p.id = j.project_id
           WHERE (${projectId} = '' OR j.project_id = ${projectId})
+            AND (${family}::text IS NULL OR j.family_id = ${family})
             AND j.phase IN ('ready', 'active')
             AND j.assignee IS NULL
             AND (j.defer_until IS NULL OR j.defer_until <= NOW())
@@ -64,6 +66,7 @@ export function jobSchedulingQueries(db: Db) {
         FROM jobs j
         JOIN projects p ON p.id = j.project_id
         WHERE (${projectId} = '' OR j.project_id = ${projectId})
+          AND (${family}::text IS NULL OR j.family_id = ${family})
           AND j.phase IN ('ready', 'active')
           AND j.assignee = ${assignee}
           AND (j.defer_until IS NULL OR j.defer_until <= NOW())
@@ -127,7 +130,8 @@ export function jobSchedulingQueries(db: Db) {
      * @param projectId - Project TypeID (proj_xxx)
      * @returns Array of blocked jobs with project_slug
      */
-    async getBlockedJobs(projectId: string): Promise<Job[]> {
+    async getBlockedJobs(projectId: string, options?: { familyId?: string }): Promise<Job[]> {
+      const family = options?.familyId ?? null;
       return db<Job[]>`
         SELECT DISTINCT j.*, p.slug as project_slug
         FROM jobs j
@@ -135,6 +139,7 @@ export function jobSchedulingQueries(db: Db) {
         JOIN job_relations r ON r.job_id = j.id
         JOIN jobs blocker ON blocker.id = r.related_job_id
         WHERE j.project_id = ${projectId}
+          AND (${family}::text IS NULL OR j.family_id = ${family})
           AND j.phase IN ('ready', 'active')
           AND r.relation_type IN ('blocks', 'conditional_blocks', 'waits_for')
           AND blocker.phase NOT IN ('done', 'cancelled')

@@ -30,7 +30,7 @@ function services() {
 
 function guardFor(rbac: RbacService, required: string[]) {
   const reflector = { getAllAndOverride: (key: string) => (key === PERMISSION_KEY ? required : undefined) };
-  return new PermissionGuard({ isEnabled: () => true } as never, rbac, reflector as never);
+  return new PermissionGuard({ isEnabled: () => true } as never, rbac, reflector as never, { holdRoute: async () => undefined } as never);
 }
 
 function projectRequest(user: AuthUser, project: string, path: string) {

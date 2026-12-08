@@ -29,6 +29,7 @@ import { ResourcesService } from './resources.service.js';
 import type { AuthUser } from '../auth/auth.service.js';
 import { ScopedAccessService } from '../auth/scoped-access.service.js';
 import { RbacService } from '../auth/rbac.service.js';
+import { JobFamilyService } from '../auth/job-family.service.js';
 import { CorrelationId, CurrentUser } from '../common/request-decorators.js';
 
 @ApiTags('resources')
@@ -39,6 +40,7 @@ export class ResourcesController {
     private readonly resources: ResourcesService,
     private readonly scopedAccess: ScopedAccessService,
     private readonly rbac: RbacService,
+    private readonly jobFamily: JobFamilyService,
   ) {}
 
   @RequirePermission('orgdocs:read', 'jobs:read')
@@ -98,6 +100,8 @@ export class ResourcesController {
       });
       if (owner) {
         await this.rbac.requireProjectAccessFromOrgRoute(caller, owner.project_id, ['jobs:read'], { job: parsed.jobId });
+        // A job token reaches only its own job family (rule jobs.family_scope).
+        await this.jobFamily.holdJob(caller, parsed.jobId);
       }
     }
 

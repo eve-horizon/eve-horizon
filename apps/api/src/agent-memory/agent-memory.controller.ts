@@ -17,6 +17,7 @@ import type { AuthUser } from '../auth/auth.service.js';
 import { ScopedAccessService } from '../auth/scoped-access.service.js';
 import { AgentMemoryService } from './agent-memory.service.js';
 import { RbacService } from '../auth/rbac.service.js';
+import { JobFamilyService } from '../auth/job-family.service.js';
 import type { Permission } from '../auth/permissions.js';
 import { CorrelationId, CurrentUser } from '../common/request-decorators.js';
 
@@ -39,6 +40,7 @@ export class AgentMemoryController {
     private readonly memory: AgentMemoryService,
     private readonly scopedAccess: ScopedAccessService,
     private readonly rbac: RbacService,
+    private readonly jobFamily: JobFamilyService,
   ) {}
 
   @RequirePermission('orgdocs:write')
@@ -378,7 +380,9 @@ export class AgentMemoryController {
       agent,
     });
     const data = await this.withinProjectRights(result.data, caller);
-    return { ...result, data: await this.withinReach(orgId, data, caller) };
+    // A job token finds only its own job family's attachments and events (rule jobs.family_scope).
+    const reached = await this.jobFamily.keepReached(caller, data, (row) => (typeof row.job_id === 'string' ? row.job_id : null));
+    return { ...result, data: await this.withinReach(orgId, reached, caller) };
   }
 
   /**

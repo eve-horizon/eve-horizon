@@ -66,6 +66,9 @@ const store = vi.hoisted(() => {
     getHierarchy: vi.fn(async (rootId: string) => state.jobs.filter((j) => j.id === rootId || j.id.startsWith(`${rootId}.`))),
     getLatestAttempt: vi.fn(async () => null),
     getLatestRejectionReason: vi.fn(async () => null),
+    list: vi.fn(async () => []),
+    getReadyJobs: vi.fn(async () => []),
+    getBlockedJobs: vi.fn(async () => []),
   };
   const projectQ = {
     findById: vi.fn(async (id: string) => state.projects.find((p) => p.id === id) ?? null),
@@ -173,5 +176,58 @@ describe('JobsService jobs related to another project', () => {
 
     const tree = await service().getTree('other-bbbb2222');
     expect((tree.children ?? []).map((c) => c.id)).toEqual(['other-bbbb2222.1']);
+  });
+});
+
+describe('JobsService under rule jobs.family_scope', () => {
+  const token = { user_id: 'user_actor', is_job_token: true, job_id: 'alpha-aaaa1111', project_id: 'proj_a', permissions: ['jobs:read', 'jobs:write'] };
+  let family: { holdJob: ReturnType<typeof vi.fn>; holdParent: ReturnType<typeof vi.fn>; listWithin: ReturnType<typeof vi.fn> };
+
+  function familyService(): JobsService {
+    return new JobsService(rawSql, {} as never, {} as never, {} as never, {} as never, undefined, undefined, family as never);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    store.state.relations = [];
+    store.state.jobs = [
+      { ...store.job('alpha-aaaa1111', 'proj_a'), actor_user_id: 'user_actor' } as never,
+      store.job('alpha-aaaa2222', 'proj_a'),
+    ];
+    family = {
+      holdJob: vi.fn(async () => undefined),
+      holdParent: vi.fn(async () => undefined),
+      listWithin: vi.fn(async (_caller: unknown, _project: string, query: (familyId: string | undefined) => Promise<unknown[]>) => query('alpha-aaaa1111')),
+    };
+  });
+
+  it('adds a dependency only on a job the token reaches already', async () => {
+    family.holdJob.mockRejectedValueOnce(new ForbiddenException('outside its family'));
+    await expect(familyService().addDependency('alpha-aaaa1111', { related_job_id: 'alpha-aaaa2222' }, token as never))
+      .rejects.toBeInstanceOf(ForbiddenException);
+    expect(family.holdJob).toHaveBeenCalledWith(token, 'alpha-aaaa2222');
+    expect(store.jobQ.addDependency).not.toHaveBeenCalled();
+  });
+
+  it('holds a job token adding a job under a parent to its family', async () => {
+    await familyService().assertMayCreateUnder('proj_a', 'alpha-aaaa1111', token as never);
+    expect(family.holdParent).toHaveBeenCalledWith(token, 'alpha-aaaa1111');
+  });
+
+  it('cuts the three project job lists through the family, with the resolved project', async () => {
+    const svc = familyService();
+    await svc.list('alpha', { limit: 5 }, token as never);
+    await svc.getReadyJobs('alpha', { limit: 5 }, token as never);
+    await svc.getBlockedJobs('alpha', token as never);
+    expect(family.listWithin).toHaveBeenCalledTimes(3);
+    expect(family.listWithin.mock.calls.every(([caller, project]) => caller === token && project === 'proj_a')).toBe(true);
+    expect(store.jobQ.list).toHaveBeenCalledWith('proj_a', expect.objectContaining({ familyId: 'alpha-aaaa1111', limit: 5 }));
+    expect(store.jobQ.getReadyJobs).toHaveBeenCalledWith('proj_a', expect.objectContaining({ familyId: 'alpha-aaaa1111' }));
+    expect(store.jobQ.getBlockedJobs).toHaveBeenCalledWith('proj_a', { familyId: 'alpha-aaaa1111' });
+  });
+
+  it('records the creating job on a job a job token creates', async () => {
+    await familyService().create('proj_a', { description: 'follow-up' } as never, 'user_actor', undefined, { createdByJobId: 'alpha-aaaa1111' });
+    expect(store.jobQ.create).toHaveBeenCalledWith(expect.objectContaining({ created_by_job_id: 'alpha-aaaa1111', parent_id: null }));
   });
 });
