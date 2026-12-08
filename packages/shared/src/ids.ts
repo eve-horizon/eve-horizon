@@ -260,3 +260,11 @@ export function parseAttemptId(attemptId: string): { projectId: string; jobNumbe
     attemptNumber: parseInt(match[3], 10),
   };
 }
+
+export function generateAppUserId(): string {
+  return typeid('apu').toString();
+}
+
+export function generateAppSessionId(): string {
+  return typeid('aps').toString();
+}

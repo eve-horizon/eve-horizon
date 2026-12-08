@@ -29,6 +29,7 @@ function buildContext(params: {
         env: { ANTHROPIC_API_KEY: 'sk-ant-test' },
       }),
       resolveCodeAuth: async () => ({ env: {} }),
+      prepareClaudeConfigDir: async () => '/tmp/job-home/.claude-runtime/zai/default',
     },
   };
 }

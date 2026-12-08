@@ -361,9 +361,26 @@ export function environmentQueries(db: Db) {
       `;
     },
 
+    /**
+     * Delete an environment. Its app users (with their sessions, links and
+     * codes) and its pending app-user links go in the same statement: they
+     * belong to the environment by name, and a later environment of the same
+     * name must start with none, whichever path deletes this one.
+     */
     async delete(id: string): Promise<boolean> {
-      const result = await db`DELETE FROM environments WHERE id = ${id}`;
-      return result.count > 0;
+      const deleted = await db`
+        WITH env AS (
+          DELETE FROM environments WHERE id = ${id} RETURNING project_id, name
+        ), app_users_gone AS (
+          DELETE FROM app_users a USING env
+          WHERE a.project_id = env.project_id AND a.env_name = env.name
+        ), links_gone AS (
+          DELETE FROM magic_link_wraps w USING env
+          WHERE w.kind = 'app_user' AND w.project_id = env.project_id AND w.env_name = env.name
+        )
+        SELECT 1 FROM env
+      `;
+      return deleted.length > 0;
     },
 
     async listByNamespace(namespace: string): Promise<Environment[]> {

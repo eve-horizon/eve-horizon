@@ -1,7 +1,7 @@
-import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setRunnerKube } from './runner-kube.js';
 import { SandboxClaimUnavailable, createSandboxClaimBackend } from './sandbox-claim-backend.js';
+import { FakeRunnerKube, readyStatus } from './__tests__/fake-runner-kube.js';
 
 /**
  * A claimed pod's liveness. The claim reports its sandbox's name and pod IPs;
@@ -10,52 +10,31 @@ import { SandboxClaimUnavailable, createSandboxClaimBackend } from './sandbox-cl
  * that in the Sandbox's agents.x-k8s.io/pod-name annotation) is never taken
  * for ended while it runs.
  */
-const k = vi.hoisted(() => ({
-  podName: 'eve-runner-chat-x1-p9',
-  phase: 'Running',
-  labelled: true,
-  listsBeforeLabel: 0,
-  lists: 0,
-  calls: [] as string[][],
-}));
+const k = { podName: 'eve-runner-chat-x1-p9', labelled: true, listsBeforeLabel: 0, lists: 0 };
+let kube: FakeRunnerKube;
 
-vi.mock('child_process', async (importOriginal) => ({ ...(await importOriginal<typeof import('node:child_process')>()), spawn: vi.fn((_c: string, args: string[]) => {
-  k.calls.push(args);
-  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-  child.stdin.on('data', () => undefined);
-  child.stdin.on('finish', () => {
-    let code = 0;
-    let out = '';
-    let err = '';
-    const at = (word: string) => args[args.indexOf(word) + 1];
-    const pod = { metadata: { name: k.podName, labels: { 'eve.horizon/attempt-id': 'att-1' } }, status: { phase: k.phase, podIP: '10.1.0.7', podIPs: [{ ip: '10.1.0.7' }] } };
-    if (args.includes('sandboxclaim')) {
-      out = JSON.stringify({ status: { conditions: [{ type: 'Ready', status: 'True' }], sandbox: { name: 'eve-runner-chat-x1', podIPs: ['10.1.0.7'] } } });
-    } else if (args.includes('sandbox')) {
-      out = JSON.stringify({ metadata: { name: 'eve-runner-chat-x1', annotations: { 'agents.x-k8s.io/pod-name': k.podName } } });
-    } else if (args.includes('pods') && args.includes('-l')) {
-      k.lists += 1;
-      const labelled = k.labelled && k.lists > k.listsBeforeLabel;
-      out = JSON.stringify({ items: labelled && at('-l') === 'eve.horizon/attempt-id=att-1' ? [pod] : [] });
-    } else if (args.includes('pod')) {
-      if (at('pod') === k.podName) out = JSON.stringify(pod);
-      else { code = 1; err = `Error from server (NotFound): pods "${at('pod')}" not found`; }
-    }
-    queueMicrotask(() => {
-      child.stdout.write(out);
-      child.stderr.write(err);
-      child.stdout.end(); child.stderr.end(); child.emit('close', code);
-    });
-  });
-  return child;
-}) }));
+/** The fake's pod list, which hands over the claimed pod once the claim has labelled it. */
+class LabellingKube extends FakeRunnerKube {
+  override async listPods(namespace: string, labelSelector: string, signal?: AbortSignal) {
+    k.lists += 1;
+    if (!k.labelled || k.lists <= k.listsBeforeLabel) return [];
+    return super.listPods(namespace, labelSelector, signal);
+  }
+}
+
+function claimed(name: string) {
+  kube.claimedPod = { metadata: { name, labels: { 'eve.horizon/attempt-id': 'att-1' } }, status: { ...readyStatus('10.1.0.7'), podIPs: [{ ip: '10.1.0.7' }] } };
+}
 
 beforeEach(() => {
-  k.podName = 'eve-runner-chat-x1-p9'; k.phase = 'Running'; k.labelled = true; k.listsBeforeLabel = 0; k.lists = 0; k.calls = [];
+  k.podName = 'eve-runner-chat-x1-p9'; k.labelled = true; k.listsBeforeLabel = 0; k.lists = 0;
+  kube = new LabellingKube();
+  claimed(k.podName);
+  setRunnerKube(kube);
   vi.stubEnv('EVE_SANDBOX_CLAIM_TIMEOUT', '50ms');
   vi.stubEnv('EVE_SANDBOX_CLAIM_POLL_MS', '5');
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { vi.unstubAllEnvs(); setRunnerKube(null); });
 
 const backend = () => createSandboxClaimBackend({
   namespace: 'eve-runners',
@@ -68,14 +47,14 @@ describe('a claimed runner pod', () => {
   it('is the pod the claim labelled at its IP, not one named after the sandbox', async () => {
     const claim = backend();
     const pod = await claim.start();
-    expect(pod).toEqual({ ip: '10.1.0.7', podName: 'eve-runner-chat-x1-p9', namespace: 'eve-runners' });
+    expect(pod).toMatchObject({ ip: '10.1.0.7', podName: 'eve-runner-chat-x1-p9', namespace: 'eve-runners', startup: { backend: 'sandbox' } });
     expect(await claim.podEnded()).toBe(false);
-    k.phase = 'Succeeded';
+    kube.phase = 'Succeeded';
     expect(await claim.podEnded()).toBe(true);
   });
 
   it('is still found when it shares its sandbox name', async () => {
-    k.podName = 'eve-runner-chat-x1';
+    claimed('eve-runner-chat-x1');
     const claim = backend();
     expect((await claim.start()).podName).toBe('eve-runner-chat-x1');
     expect(await claim.podEnded()).toBe(false);

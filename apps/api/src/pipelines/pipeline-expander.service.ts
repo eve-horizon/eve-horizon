@@ -175,14 +175,26 @@ export interface PipelineRunWithJobsResponse {
   relations: JobRelation[];
 }
 
+type JobStore = ReturnType<typeof jobQueries>;
+type RunStore = ReturnType<typeof pipelineRunQueries>;
+type JobRow = Parameters<JobStore['create']>[0];
+type PipelineRunRow = Parameters<RunStore['createRun']>[0];
+
+/** A step's job as planned, before the run's write transaction gives it an id. */
+interface PlannedStepJob {
+  stepName: string;
+  dependsOn: string[];
+  row: Omit<JobRow, 'id'>;
+}
+
 // ============================================================================
 // Service
 // ============================================================================
 
 @Injectable()
 export class PipelineExpanderService {
-  private jobs: ReturnType<typeof jobQueries>;
-  private runs: ReturnType<typeof pipelineRunQueries>;
+  private jobs: JobStore;
+  private runs: RunStore;
   private manifests: ReturnType<typeof projectManifestQueries>;
   private projects: ReturnType<typeof projectQueries>;
 
@@ -195,6 +207,14 @@ export class PipelineExpanderService {
     this.runs = pipelineRunQueries(db);
     this.manifests = projectManifestQueries(db);
     this.projects = projectQueries(db);
+  }
+
+  /** Runs `work` with job and run queries bound to one transaction. */
+  private inWriteTransaction<T>(work: (stores: { jobs: JobStore; runs: RunStore }) => Promise<T>): Promise<T> {
+    return this.db.begin(async (rawTx) => {
+      const tx = rawTx as unknown as Db;
+      return work({ jobs: jobQueries(tx), runs: pipelineRunQueries(tx) });
+    }) as Promise<T>;
   }
 
   private parseTokenScope(value: unknown, path: string): AccessBindingScope | undefined {
@@ -517,10 +537,6 @@ export class PipelineExpanderService {
     const pipelineEnv = typeof pipeline.env === 'string' ? pipeline.env : null;
     const effectiveEnvName = request.env_name ?? pipelineEnv ?? null;
 
-    if (request.dedupe_key) {
-      await this.cancelExistingRunForDedupeKey(request.dedupe_key);
-    }
-
     // 3. Validate pipeline has steps
     let steps = pipeline.steps;
     if (!Array.isArray(steps) || steps.length === 0) {
@@ -553,9 +569,9 @@ export class PipelineExpanderService {
       );
     }
 
-    // 4. Create the pipeline run record
+    // 4. The pipeline run record, written with its jobs in step 6
     const runId = generatePipelineRunId();
-    const run = await this.runs.createRun({
+    const runRow: PipelineRunRow = {
       id: runId,
       project_id: projectId,
       pipeline_name: request.pipeline_name,
@@ -571,7 +587,7 @@ export class PipelineExpanderService {
       requested_by: null,
       run_mode: 'jobs',  // Indicates this run uses jobs (not step_runs)
       dedupe_key: request.dedupe_key ?? null,
-    });
+    };
 
     // 4a. Parse pipeline-level scope/permissions once for the whole expand pass
     const pipelineTokenScope = this.parseTokenScope(
@@ -583,9 +599,10 @@ export class PipelineExpanderService {
       `Pipeline "${request.pipeline_name}".permissions`,
     );
 
-    // 5. Create jobs for each step
-    const createdJobs: Job[] = [];
-    const stepNameToJobId = new Map<string, string>();
+    // 5. Plan a job for each step. Nothing is written here: the scope and
+    // permission checks read the database, and step 6 writes in one
+    // transaction.
+    const plannedSteps: PlannedStepJob[] = [];
 
     // Get project slug for job ID generation
     const projectForSlug = await this.projects.findById(projectId);
@@ -614,13 +631,6 @@ export class PipelineExpanderService {
         stepExecution,
         `Pipeline "${request.pipeline_name}" step "${stepName}"`,
       );
-
-      // Dependencies are enforced by the scheduler query; keep jobs in ready
-      // so they become schedulable as soon as blockers complete.
-      const initialPhase = 'ready';
-
-      // Generate job ID
-      const { id: jobId } = await this.jobs.generateJobId(projectId);
 
       // Resolve per-step token scope and permissions, narrowing pipeline-level
       // declarations with anything the step itself declares.
@@ -660,8 +670,7 @@ export class PipelineExpanderService {
             ? 'human'
             : 'none';
 
-      const job = await this.jobs.create({
-        id: jobId,
+      const row: Omit<JobRow, 'id'> = {
         project_id: projectId,
         parent_id: null,  // Pipeline jobs are top-level
         depth: 0,
@@ -674,7 +683,9 @@ export class PipelineExpanderService {
           `step:${stepName}`,
           `execution:${executionType}`,
         ],
-        phase: initialPhase,
+        // Ready from the start: the scheduler holds a job back while any
+        // blocker is unfinished, so steps run as soon as their blockers end.
+        phase: 'ready',
         priority: Math.min(index, 4),  // Clamp to valid range (0-4); step ordering uses depends_on
         assignee: null,
         review_required: reviewRequired as 'none' | 'human' | 'agent',
@@ -724,40 +735,65 @@ export class PipelineExpanderService {
         failure_disposition: null,
         closed_at: null,
         close_reason: null,
-      });
+      };
 
-      createdJobs.push(job);
-      stepNameToJobId.set(stepName, jobId);
+      plannedSteps.push({
+        stepName,
+        dependsOn: Array.isArray(step.depends_on) ? step.depends_on : [],
+        row,
+      });
     }
 
-    // 6. Create job relations for dependencies
-    const relations: JobRelation[] = [];
-
-    for (const [index, step] of steps.entries()) {
-      const stepName = step.name || `step-${index + 1}`;
-      const jobId = stepNameToJobId.get(stepName);
-      if (!jobId) continue;
-
-      if (step.depends_on && Array.isArray(step.depends_on)) {
-        for (const depName of step.depends_on) {
-          const depJobId = stepNameToJobId.get(depName);
-          if (!depJobId) {
-            throw new BadRequestException(
-              `Step "${stepName}" depends on unknown step "${depName}"`,
-            );
-          }
-
-          // Add dependency: jobId depends on depJobId
-          await this.jobs.addDependency(jobId, depJobId, 'blocks');
-
-          relations.push({
-            from_job_id: jobId,
-            to_job_id: depJobId,
-            relation_type: 'blocks',
-          });
+    const stepNames = new Set(plannedSteps.map((planned) => planned.stepName));
+    for (const planned of plannedSteps) {
+      for (const depName of planned.dependsOn) {
+        if (!stepNames.has(depName)) {
+          throw new BadRequestException(
+            `Step "${planned.stepName}" depends on unknown step "${depName}"`,
+          );
         }
       }
     }
+
+    // 6. Write the run, its step jobs and their dependencies in one
+    // transaction. Step jobs are inserted ready, and the orchestrator claims a
+    // ready job the moment the database tells it one exists (eve_job_ready).
+    // Written one statement at a time, a step could be claimed before its
+    // blocks relations existed and start ahead of the steps it depends on.
+    // Postgres sends the notice when the transaction commits, so the
+    // orchestrator only ever sees the whole graph, and a failure part way
+    // leaves no half-built run behind. A run it supersedes (same dedupe key)
+    // is cancelled in the same transaction, so a dry run or a refused request
+    // cancels nothing.
+    const { run, createdJobs, relations } = await this.inWriteTransaction(async ({ jobs, runs }) => {
+      if (request.dedupe_key) {
+        await this.cancelExistingRunForDedupeKey(runs, request.dedupe_key);
+      }
+      const run = await runs.createRun(runRow);
+
+      const createdJobs: Job[] = [];
+      const stepNameToJobId = new Map<string, string>();
+      for (const planned of plannedSteps) {
+        const { id: jobId } = await jobs.generateJobId(projectId);
+        createdJobs.push(await jobs.create({ ...planned.row, id: jobId }));
+        stepNameToJobId.set(planned.stepName, jobId);
+      }
+
+      const relations: JobRelation[] = [];
+      for (const planned of plannedSteps) {
+        const jobId = stepNameToJobId.get(planned.stepName);
+        if (!jobId) continue;
+        for (const depName of planned.dependsOn) {
+          const depJobId = stepNameToJobId.get(depName);
+          if (!depJobId) continue; // checked above
+          // jobId depends on depJobId
+          await jobs.addDependency(jobId, depJobId, 'blocks');
+          relations.push({ from_job_id: jobId, to_job_id: depJobId, relation_type: 'blocks' });
+        }
+      }
+
+      return { run, createdJobs, relations };
+    });
 
     // 7. Return the complete response
     return {
@@ -913,23 +949,23 @@ export class PipelineExpanderService {
     return pipeline;
   }
 
-  private async cancelExistingRunForDedupeKey(dedupeKey: string): Promise<void> {
-    const existingRun = await this.runs.findActiveRunByDedupeKey(dedupeKey);
+  private async cancelExistingRunForDedupeKey(runs: RunStore, dedupeKey: string): Promise<void> {
+    const existingRun = await runs.findActiveRunByDedupeKey(dedupeKey);
     if (!existingRun) {
       return;
     }
 
     const completedAt = new Date();
-    await this.runs.updateRun(existingRun.id, {
+    await runs.updateRun(existingRun.id, {
       status: 'cancelled',
       completed_at: completedAt,
       error_message: 'Superseded by new run with same dedupe key',
     });
 
-    const steps = await this.runs.listStepRuns(existingRun.id);
+    const steps = await runs.listStepRuns(existingRun.id);
     for (const step of steps) {
       if (!this.isStepTerminal(step.status)) {
-        await this.runs.updateStepRun(step.id, {
+        await runs.updateStepRun(step.id, {
           status: 'cancelled',
           completed_at: completedAt,
         });

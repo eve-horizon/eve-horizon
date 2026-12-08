@@ -14,7 +14,7 @@ The Job API is the primary interface for creating, executing, and reviewing work
 - Claim/release workflow for execution attempts
 - Review workflow (submit, approve, reject)
 
-**Note**: "Job" refers to Eve Horizon's user-facing work unit. "Task" refers to cc-mirror sub-agent coordination within a job.
+**Note**: "Job" refers to Eve Horizon's user-facing work unit. "Task" refers to Claude Code sub-agent coordination within a job.
 
 ## Current (Implemented)
 

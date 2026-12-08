@@ -18,7 +18,7 @@ vi.mock('child_process', async (importOriginal) => {
   };
 });
 
-import { dispatchToRunnerPod } from './runner-dispatch.js';
+import { execKubectl } from './k8s-runner.js';
 
 const SECRETS = { DATABASE_URL: 'postgres://secret', EVE_INTERNAL_API_KEY: 'internal', GITHUB_TOKEN: 'gh' };
 const saved: Record<string, string | undefined> = {};
@@ -38,13 +38,11 @@ afterEach(() => {
 });
 
 describe('worker runner kubectl', () => {
+  // Runner pods are created through the API; kubectl remains for templates and builders.
   it('runs kubectl without the worker credentials in its environment', async () => {
-    const outcome = await dispatchToRunnerPod(
-      { kind: 'agent', job_id: 'job', attempt_id: 'att', project_id: 'proj', job_token: 't', api_url: 'http://api.test' },
-      { pod: {}, readResult: async () => null },
-    );
-    expect(outcome).toMatchObject({ success: false, error: expect.stringMatching(/Failed to create runner pod/) });
-    expect(spawned.calls.length).toBeGreaterThan(0);
+    const result = await execKubectl(['get', 'sandboxtemplates', '-n', 'eve-runners']);
+    expect(result.exitCode).toBe(1);
+    expect(spawned.calls.length).toBe(1);
     for (const call of spawned.calls) {
       expect(call.command).toBe('kubectl');
       for (const key of Object.keys(SECRETS)) expect(call.env).not.toHaveProperty(key);

@@ -41,6 +41,20 @@ export const RUNNER_POOL_KEY_SHA256_ENV = 'EVE_RUNNER_POOL_KEY_SHA256';
 export const RUNNER_POOL_KEY_ENV = 'EVE_RUNNER_POOL_KEY';
 const POOL_KEY_LABEL = 'eve-runner-pool-key/v1';
 
+/** A spare runner pod's project and idle life (runner-pods.md, spares). */
+export const RUNNER_SPARE_PROJECT_ENV = 'EVE_RUNNER_SPARE_PROJECT_ID';
+export const RUNNER_SPARE_IDLE_ENV = 'EVE_RUNNER_SPARE_IDLE_SECONDS';
+
+/**
+ * A spare runner pod's inbound key: derived from the worker's pool key and
+ * the pod's name, so any worker replica can submit to it, while a key that
+ * leaks opens that one pod only. The pod carries only its hash.
+ */
+export function runnerSpareKey(poolKey: string, podName: string): { key: string; sha256: string } {
+  const key = createHmac('sha256', poolKey).update(`spare:${podName}`).digest('base64url');
+  return { key, sha256: sha256Hex(key) };
+}
+
 /** A fresh inbound key for one runner pod, and the hash its spec carries. */
 export function createRunnerInboundKey(): { key: string; sha256: string } {
   const key = randomBytes(32).toString('base64url');

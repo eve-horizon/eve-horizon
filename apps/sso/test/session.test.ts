@@ -113,13 +113,14 @@ describe('GET /session', () => {
     });
   });
 
-  describe('under audit', () => {
-    it('keeps today\'s origin rules: a cluster origin is served', async () => {
+  describe('whatever the profile the API reports', () => {
+    it('refuses an origin the API does not allow: another app on the cluster domain is not served', async () => {
       const app = await loadSso();
-      upstream({ profile: 'audit', allowed: false });
+      const { calls } = upstream({ profile: 'audit', allowed: false });
       const res = await send(app, { path: '/session', headers: { origin: 'https://other.eve.example', ...SESSION } });
-      expect(res.status).toBe(200);
-      expect(res.headers['access-control-allow-origin']).toBe('https://other.eve.example');
+      expect(res.status).toBe(403);
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+      expect(refreshCalls(calls)).toEqual([]);
     });
   });
 });

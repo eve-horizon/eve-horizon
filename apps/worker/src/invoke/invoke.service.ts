@@ -48,6 +48,7 @@ import {
   selectClaudeAuth,
   scrubClaudeAuthEnv,
   prepareClaudeRuntimeConfig,
+  pinClaudeCodeRouting,
   materializeClaudeCredentials,
   redactAuthDecision,
   readClaudeApiKeySource,
@@ -62,10 +63,15 @@ import {
   mayReadJobAttachment,
   DEFAULT_AGENT_PERMISSIONS,
   RunnerApiClient,
+  type RunnerResultReport,
   chatThreadIdOf,
   type ChatDeliveryContext,
   RUNNER_DECIDED_RULES,
   RUNNER_SETTINGS,
+  SPARE_SETTINGS,
+  SPARE_DEFAULT_IDLE_SECONDS,
+  SPARE_DEFAULT_MAX_TOTAL,
+  type RunnerClass,
   selectRunnerClass,
   type SecurityProfile,
   type PreparedAgentJob,
@@ -140,7 +146,9 @@ import { resolveHarnessAdapter, type HarnessName, type PermissionPolicy, type Ha
 import { CHECKOUT_SETTINGS_RULE, holdCheckoutSettings } from '@eve/shared';
 import { selectedCodexAuth, type CodexAuthSelection } from '@eve/shared';
 import { dispatchToRunnerPod, runnerApiUrl, type RunnerOutcome } from './runner-dispatch.js';
+import type { SpareSettings } from './runner-spares.js';
 import { orgFsPodMount } from './org-fs-plan.js';
+import { resolveEveAgentCliCommand, type EveAgentCliCommand } from './eve-agent-cli-command.js';
 import { buildSanitizedHarnessEnv, buildAppApiEnvVars, mintJobAppLinkTokens } from '@eve/shared';
 import { GitWorkspace, type GitAuth as GitWorkspaceAuth } from '@eve/shared';
 import { resolveProjectSecrets, mintJobToken, updateSecret } from '@eve/shared';
@@ -191,15 +199,24 @@ export class InvokeService implements OnModuleInit {
     client: RunnerApiClient;
     logs: Array<{ type: string; content: Record<string, unknown> }>;
     gitMeta?: ResolvedGitMetadata;
+    /** The runner's self-check, awaited before anything the project controls starts. */
+    beforeJobCode?: () => Promise<RunnerResultReport | null>;
+    /** The self-check's refusal, when it stopped the job. */
+    refusal?: RunnerResultReport;
   } | null = null;
 
   /**
    * The service as a runner pod runs it: no database, the prepared job, and
    * the attempt's push-only routes for everything it writes.
    */
-  static forRunner(prepared: PreparedAgentJob, client: RunnerApiClient, sink: { appendLog(type: string, content: Record<string, unknown>): void }): InvokeService {
+  static forRunner(
+    prepared: PreparedAgentJob,
+    client: RunnerApiClient,
+    sink: { appendLog(type: string, content: Record<string, unknown>): void },
+    opts: { beforeJobCode?: () => Promise<RunnerResultReport | null> } = {},
+  ): InvokeService {
     const service = new InvokeService(null as unknown as Db);
-    const runner = { prepared, client, logs: [] as Array<{ type: string; content: Record<string, unknown> }> } as NonNullable<InvokeService['runner']>;
+    const runner = { prepared, client, logs: [] as Array<{ type: string; content: Record<string, unknown> }>, beforeJobCode: opts.beforeJobCode } as NonNullable<InvokeService['runner']>;
     service.runner = runner;
     const own = prepared.invocation;
     const unavailable = (what: string) => async () => { throw new Error(`${what} is not available in a runner pod`); };
@@ -231,6 +248,43 @@ export class InvokeService implements OnModuleInit {
   /** Git metadata the runner recorded for its attempt (sent with its result). */
   runnerGitMeta(): ResolvedGitMetadata | undefined {
     return this.runner?.gitMeta;
+  }
+
+  /** Instance settings for spare runner pods of a class (runner-pods.md, spares); undefined when off. */
+  private async spareSettings(jobClass: RunnerClass): Promise<SpareSettings | undefined> {
+    if (jobClass === 'heavy') return undefined;
+    const settings = systemSettingsQueries(this.db);
+    const number = async (key: string, fallback: number) => {
+      const value = Number((await settings.get(key))?.value ?? fallback);
+      return Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
+    };
+    const count = await number(SPARE_SETTINGS.count(jobClass), 0);
+    if (count === 0) return undefined;
+    return {
+      count: Math.min(count, 4),
+      idleSeconds: Math.min(3600, Math.max(120, await number(SPARE_SETTINGS.idleSeconds, SPARE_DEFAULT_IDLE_SECONDS))),
+      maxTotal: await number(SPARE_SETTINGS.maxTotal, SPARE_DEFAULT_MAX_TOTAL),
+    };
+  }
+
+  /** The runner's self-check refusal, when it stopped the job before any job code. */
+  refusedBeforeJobCode(): RunnerResultReport | undefined {
+    return this.runner?.refusal;
+  }
+
+  /**
+   * In a runner pod, wait for the self-check before anything the project
+   * controls starts (workspace hooks, the harness). Its result slot is written
+   * once, before job code, so job code (which holds the same token) cannot
+   * write it. A refusal stops the job here.
+   */
+  private async awaitBeforeJobCode(): Promise<void> {
+    const gate = this.runner?.beforeJobCode;
+    if (!gate) return;
+    const refusal = await gate();
+    if (!refusal) return;
+    this.runner!.refusal = refusal;
+    throw new Error(refusal.error ?? 'The runner refused the job before it started.');
   }
 
   /** Earlier versions wrote jobs' Codex auth into this service's HOME; remove what is left (k8s only). */
@@ -1314,19 +1368,21 @@ export class InvokeService implements OnModuleInit {
     const job = await this.jobs.findById(effectiveInvocation.jobId) as { labels?: string[] | null; hints?: Record<string, unknown> | null } | null;
     const hints = job?.hints ?? {};
     const orgFs = orgFsPodMount(effectiveInvocation.data?.orgfs_mount, { strict: mode.profile === 'strict' });
+    const jobClass = selectRunnerClass({
+      labels: job?.labels,
+      toolchains: prepared.invocation.toolchains,
+      appClis: prepared.invocation.appClis,
+      resourceOverride: Boolean(runnerResources),
+      hint: typeof hints.runner_class === 'string' ? hints.runner_class : null,
+    });
     const outcome = await dispatchToRunnerPod(submit, {
+      spares: await this.spareSettings(jobClass),
       pod: {
         toolchains: prepared.invocation.toolchains,
         appClis: prepared.invocation.appClis,
         resources: runnerResources,
         orgFs,
-        jobClass: selectRunnerClass({
-          labels: job?.labels,
-          toolchains: prepared.invocation.toolchains,
-          appClis: prepared.invocation.appClis,
-          resourceOverride: Boolean(runnerResources),
-          hint: typeof hints.runner_class === 'string' ? hints.runner_class : null,
-        }),
+        jobClass,
         timeoutSeconds: typeof hints.timeout_seconds === 'number' ? hints.timeout_seconds : undefined,
         runtimeClass: (await systemSettingsQueries(this.db).get(RUNNER_SETTINGS.runtimeClass))?.value ?? null,
       },
@@ -1340,6 +1396,20 @@ export class InvokeService implements OnModuleInit {
         await this.logLifecycleEvent(attemptId, 'runner', 'log', { kind: 'runner_pod_created', ...runtimeMeta });
       },
       onSubmitted: () => this.jobs.markExecutionStarted(attemptId),
+      receivedAt: this.receivedAt.get(attemptId),
+      onWaiting: async (wait) => {
+        await this.jobs.updateRuntimeMeta(attemptId, { pod_wait: { stage: wait.stage, reason: wait.reason, at: new Date().toISOString() } })
+          .catch(() => undefined);
+        await this.logLifecycleEvent(attemptId, 'runner', 'log', { kind: 'runner_pod_waiting', stage: wait.stage, reason: wait.reason });
+      },
+      onStartupTiming: async (timing) => {
+        await this.jobs.updateRuntimeMeta(attemptId, { pod_timing: timing, pod_wait: null });
+        await this.logLifecycleEvent(attemptId, 'runner', 'log', {
+          kind: 'runner_pod_ready', backend: timing.backend, runner_class: timing.runner_class, warm: timing.warm, node: timing.node,
+          ready_ms: timing.ms.ready, at: timing.at.ready_seen,
+        });
+        await this.logLifecycleEvent(attemptId, 'runner', 'log', { kind: 'runner_submitted', total_ms: timing.ms.total, ms: timing.ms, at: timing.at.submitted });
+      },
       signal: cancellation.signal,
     });
     await this.recordRunnerOutcome(effectiveInvocation, outcome);
@@ -1367,50 +1437,65 @@ export class InvokeService implements OnModuleInit {
    * and the lookups its message relay makes.
    */
   async prepareAgentJob(effectiveInvocation: HarnessInvocation): Promise<PreparedAgentJob> {
-    const invocation = await this.getInvocationWithAppClis(await this.getInvocationWithJobToken(effectiveInvocation));
-    const resolution = await resolveProjectSecrets(invocation.projectId, {
-      jobId: invocation.jobId,
-      harness: invocation.harness,
-      bound: true,
-    });
+    // On every runner job's start path: lookups that do not depend on each other run together.
+    const [invocation, resolution] = await Promise.all([
+      this.getInvocationWithJobToken(effectiveInvocation).then((withToken) => this.getInvocationWithAppClis(withToken)),
+      resolveProjectSecrets(effectiveInvocation.projectId, {
+        jobId: effectiveInvocation.jobId,
+        harness: effectiveInvocation.harness,
+        bound: true,
+      }),
+    ]);
     if (!resolution.resolved) throw new Error(`Secret resolution failed: ${resolution.error}`);
-    await this.logLifecycleEvent(invocation.attemptId, 'secrets', 'log', {
-      kind: 'runner_secrets_bound',
-      keys: resolution.secrets.filter((secret) => !secret.clone_only).map((secret) => secret.key).sort(),
-      clone_only: resolution.secrets.filter((secret) => secret.clone_only).map((secret) => secret.key),
-    });
 
     const gitConfig = invocation.git as JobGit | undefined;
-    const job = await this.jobs.findById(invocation.jobId);
-    const project = await this.projects.findById(invocation.projectId);
+    const [, job, project] = await Promise.all([
+      this.logLifecycleEvent(invocation.attemptId, 'secrets', 'log', {
+        kind: 'runner_secrets_bound',
+        keys: resolution.secrets.filter((secret) => !secret.clone_only).map((secret) => secret.key).sort(),
+        clone_only: resolution.secrets.filter((secret) => secret.clone_only).map((secret) => secret.key),
+      }),
+      this.jobs.findById(invocation.jobId),
+      this.projects.findById(invocation.projectId),
+    ]);
     if (!project) throw new Error(`Project ${invocation.projectId} not found`);
     // A chat job's eve-message progress goes to its chat thread (the API checks it is the job's own).
     const chatThread = chatThreadIdOf(job as { labels?: string[] | null; hints?: Record<string, unknown> | null } | null);
 
+    const [gitRef, skipWorkspaceSkills, resources, chatAttachments, contextFiles, appApis, budget, relay, ruleProfiles] = await Promise.all([
+      gitConfig ? this.resolveGitRef(invocation, gitConfig) : Promise.resolve(null),
+      this.shouldSkipWorkspaceSkills(invocation),
+      invocation.resource_refs?.length ? this.planResources(invocation, project.org_id) : Promise.resolve([]),
+      this.presignChatAttachments(invocation),
+      this.renderContextFiles(invocation),
+      this.resolveAppApis(invocation),
+      this.resolveBudgetEnforcementConfig(invocation).catch(() => null),
+      this.relayLookups(invocation),
+      this.ruleProfilesFor(invocation.projectId),
+    ]);
+
     return {
       invocation,
       secrets: resolution.secrets,
-      git_ref: gitConfig ? await this.resolveGitRef(invocation, gitConfig) : null,
-      skip_workspace_skills: await this.shouldSkipWorkspaceSkills(invocation),
-      resources: invocation.resource_refs?.length ? await this.planResources(invocation, project.org_id) : [],
-      chat_attachments: await this.presignChatAttachments(invocation),
-      context_files: await this.renderContextFiles(invocation),
-      app_apis: await this.resolveAppApis(invocation),
-      budget: await this.resolveBudgetEnforcementConfig(invocation).catch(() => null) as PreparedAgentJob['budget'],
-      relay: await this.relayLookups(invocation),
+      git_ref: gitRef,
+      skip_workspace_skills: skipWorkspaceSkills,
+      resources,
+      chat_attachments: chatAttachments,
+      context_files: contextFiles,
+      app_apis: appApis,
+      budget: budget as PreparedAgentJob['budget'],
+      relay,
       actor_user_id: (job as { actor_user_id?: string | null } | null)?.actor_user_id ?? null,
-      rule_profiles: await this.ruleProfilesFor(invocation.projectId),
+      rule_profiles: ruleProfiles,
       chat: chatThread ? { thread_id: chatThread } : null,
     };
   }
 
   /** The project's profile for each rule a runner applies itself (stamps honoured). */
   private async ruleProfilesFor(projectId: string): Promise<Record<string, SecurityProfile>> {
-    const profiles: Record<string, SecurityProfile> = {};
-    for (const rule of RUNNER_DECIDED_RULES) {
-      profiles[rule] = await governingSecurityProfile(this.db, { projectId, governing: 'project', rule });
-    }
-    return profiles;
+    const rules = [...RUNNER_DECIDED_RULES];
+    const decided = await Promise.all(rules.map((rule) => governingSecurityProfile(this.db, { projectId, governing: 'project', rule })));
+    return Object.fromEntries(rules.map((rule, i) => [rule, decided[i]]));
   }
 
   /**
@@ -1600,6 +1685,7 @@ export class InvokeService implements OnModuleInit {
   }
 
   async execute(invocation: HarnessInvocation): Promise<HarnessResult> {
+    this.receivedAt.set(invocation.attemptId, Date.now());
     const cancellation = await watchJobCancellation(async () => (await this.jobs.findById(invocation.jobId))?.phase);
     try {
       if (cancellation.signal.aborted) return { attemptId: invocation.attemptId, success: false, exitCode: 130, error: JOB_CANCELLED };
@@ -1610,10 +1696,14 @@ export class InvokeService implements OnModuleInit {
         : result;
     } finally {
       cancellation.stop();
+      this.receivedAt.delete(invocation.attemptId);
       // Whatever the outcome, no secret written for this attempt outlives it.
       await cleanupJobSecretArtifacts(invocation);
     }
   }
+
+  /** When the worker received each attempt it is running (start-up timing). */
+  private readonly receivedAt = new Map<string, number>();
 
   private async executeCancellable(invocation: HarnessInvocation, cancellation: JobCancellationMonitor): Promise<HarnessResult> {
     let inlineExecution = false;
@@ -1646,11 +1736,15 @@ export class InvokeService implements OnModuleInit {
           throw new Error('file:// repo URLs are not supported in k8s runtime');
         }
 
-        // Phase 5: Resolve resource class and apply k8s sizing (best-effort; falls back to env vars).
+        // A resource class the job's hints or the manifest name sizes its pod (and makes it
+        // heavy); the instance's fallback class is for billing only, so a job that names none
+        // runs as the job class, eligible for its warm pool (best-effort; falls back to env vars).
         let runnerResources: { requests?: { cpu?: string; memory?: string }; limits?: { cpu?: string; memory?: string } } | undefined;
         try {
           const resolved = await this.resolveResourceClassForJob(effectiveInvocation);
-          const k8s = (resolved.spec as any)?.k8s as { cpu_request?: string; cpu_limit?: string; mem_request?: string; mem_limit?: string } | undefined;
+          const k8s = resolved.explicit
+            ? (resolved.spec as any)?.k8s as { cpu_request?: string; cpu_limit?: string; mem_request?: string; mem_limit?: string } | undefined
+            : undefined;
           if (k8s?.cpu_request || k8s?.mem_request || k8s?.cpu_limit || k8s?.mem_limit) {
             runnerResources = {
               requests: {
@@ -1795,6 +1889,10 @@ export class InvokeService implements OnModuleInit {
         await this.stageAttachments(repoPath, chatFiles as ChatFile[], effectiveInvocation.jobId);
       }
 
+      // Nothing that reads project files with a tool (skills resolution runs
+      // git in pack directories), and nothing the project controls (hooks,
+      // the harness), runs before the runner's self-check is recorded.
+      await this.awaitBeforeJobCode();
       const skipWorkspaceSkills = await this.shouldSkipWorkspaceSkills(effectiveInvocation);
       if (skipWorkspaceSkills) {
         await this.logLifecycleEvent(effectiveInvocation.attemptId, 'workspace', 'log', {
@@ -1802,11 +1900,18 @@ export class InvokeService implements OnModuleInit {
           reason: 'auth_probe',
         });
       } else {
-        await materializeWorkspaceSkills(repoPath, {
+        const skillsStartedAt = Date.now();
+        const skills = await materializeWorkspaceSkills(repoPath, {
           skillMode: typeof effectiveInvocation.data?.skill_mode === 'string'
             ? effectiveInvocation.data.skill_mode
             : 'runtime',
         });
+        const skillsMs = Date.now() - skillsStartedAt;
+        await this.logLifecycleEvent(effectiveInvocation.attemptId, 'workspace', 'log', {
+          kind: 'skills_materialized',
+          message: `Materialized ${skills.materialized.length} runtime skill(s) in ${skillsMs} ms`,
+          count: skills.materialized.length,
+        }, { duration_ms: skillsMs, success: true });
       }
 
       // Run workspace hooks (on-clone/on-reuse + on-acquire)
@@ -1888,6 +1993,14 @@ export class InvokeService implements OnModuleInit {
           },
           resolveCodeAuth: (options?: { configDir?: string }) =>
             this.resolveCodeAuth(effectiveInvocation, harness, resolvedSecrets, { ...options, env: baseEnv, jobUserHome, repoPath }),
+          prepareClaudeConfigDir: async (options) => (await prepareClaudeRuntimeConfig(
+            repoPath,
+            options.configDir,
+            jobUserHome,
+            effectiveInvocation.attemptId,
+            options.harness,
+            options.variant ?? invocationWithOptions.variant,
+          )).configDir,
         };
 
         const options = await adapter.buildOptions({
@@ -1931,6 +2044,11 @@ export class InvokeService implements OnModuleInit {
         });
         Object.assign(harnessEnv, envOverrideResult.env);
         let claudeAuthFailureMessage: string | undefined;
+        if (harness === 'zai') {
+          // Claude Code pointed at Z.ai: only the adapter routes it. Names only.
+          const removed = pinClaudeCodeRouting(harnessEnv, options.env ?? {});
+          if (removed.length > 0) console.log(`[zai] ${effectiveInvocation.attemptId}: removed Claude Code routing env (only the zai adapter routes zai): ${removed.join(', ')}`);
+        }
         if (isClaudeHarness) {
           const { scrubbedKeys } = scrubClaudeAuthEnv(harnessEnv, claudeAuthDecision);
           await this.logClaudeAuthSelected(
@@ -2105,7 +2223,12 @@ export class InvokeService implements OnModuleInit {
     }
   }
 
-  private async resolveResourceClassForJob(invocation: HarnessInvocation): Promise<{ name: string | null; spec: unknown | null }> {
+  /**
+   * The job's resource class: the one its hints or its manifest's defaults
+   * name (`explicit`), else the instance fallback (`job.c1`), which prices
+   * the job but does not size its pod.
+   */
+  private async resolveResourceClassForJob(invocation: HarnessInvocation): Promise<{ name: string | null; spec: unknown | null; explicit: boolean }> {
     const [job, manifestDefaults, setting] = await Promise.all([
       this.jobs.findById(invocation.jobId),
       this.getManifestDefaults(invocation.projectId),
@@ -2113,13 +2236,14 @@ export class InvokeService implements OnModuleInit {
     ]);
 
     const resourceClasses = parseResourceClassesV1(setting?.value) ?? DEFAULT_RESOURCE_CLASSES_V1;
-    const name = resolveResourceClassName({
+    const named = resolveResourceClassName({
       job_hints: (job?.hints ?? null) as Record<string, unknown> | null,
       manifest_defaults: manifestDefaults,
-      fallback: DEFAULT_RESOURCE_CLASS_NAME,
+      fallback: null,
     });
+    const name = named ?? DEFAULT_RESOURCE_CLASS_NAME;
     const spec = getResourceClassSpec(resourceClasses, name);
-    return { name, spec };
+    return { name, spec, explicit: named !== null };
   }
 
   private async resolveBudgetEnforcementConfig(invocation: HarnessInvocation): Promise<{
@@ -2241,15 +2365,12 @@ export class InvokeService implements OnModuleInit {
   private async readClaudeCredentialsFile(): Promise<OAuthTokens | null> {
     const homeDir = process.env.HOME || os.homedir();
     const xdgConfigHome = process.env.XDG_CONFIG_HOME || path.join(homeDir, '.config');
-    const ccConfigDir =
-      process.env.CLAUDE_CONFIG_DIR ||
-      path.join(homeDir, '.cc-mirror', 'mclaude', 'config');
     const candidates = [
       path.join(homeDir, '.claude', '.credentials.json'),
       path.join(homeDir, '.claude', 'credentials.json'),
       path.join(xdgConfigHome, 'claude', '.credentials.json'),
       path.join(xdgConfigHome, 'claude', 'credentials.json'),
-      path.join(ccConfigDir, '.credentials.json'),
+      ...(process.env.CLAUDE_CONFIG_DIR ? [path.join(process.env.CLAUDE_CONFIG_DIR, '.credentials.json')] : []),
     ];
 
     for (const candidate of candidates) {
@@ -2398,30 +2519,9 @@ export class InvokeService implements OnModuleInit {
     );
   }
 
-  private async resolveEveAgentCliCommand(): Promise<{
-    binary: string;
-    prefixArgs: string[];
-  }> {
-    if (process.env.EVE_AGENT_CLI_PATH) {
-      return { binary: process.env.EVE_AGENT_CLI_PATH, prefixArgs: [] };
-    }
-
-    const candidate = path.resolve(
-      process.cwd(),
-      '..',
-      '..',
-      'packages',
-      'eve-agent-cli',
-      'dist',
-      'index.js',
-    );
-
-    try {
-      await fs.stat(candidate);
-      return { binary: process.execPath, prefixArgs: [candidate] };
-    } catch {
-      return { binary: 'eve-agent-cli', prefixArgs: [] };
-    }
+  /** A method so tests can stub it (eve-agent-cli-command.ts). */
+  private resolveEveAgentCliCommand(): Promise<EveAgentCliCommand> {
+    return resolveEveAgentCliCommand();
   }
 
   /**
@@ -2631,6 +2731,7 @@ export class InvokeService implements OnModuleInit {
       await cancellation?.check();
       cancellation?.signal.throwIfAborted();
       const messageRelay = await this.createMessageRelay(invocation);
+      await this.awaitBeforeJobCode();
       return new Promise((resolve) => {
       const fullArgs = [...prefixArgs, ...args];
       console.log(`[harness] Executing: ${binary} ${fullArgs.join(' ')}`);

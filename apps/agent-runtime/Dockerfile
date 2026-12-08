@@ -38,7 +38,7 @@ ARG CRANE_SHA256_ARM64=d2235f7779cd39c6e40f43701d2512c997409f629fb53e621ede0d57d
 RUN set -eu; \
     apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl git bash jq poppler-utils \
-    && mkdir -p /home/node/.local/bin /home/node/.cc-mirror /opt/eve/workspaces /opt/eve/cache /opt/eve/state /opt/eve/toolchains \
+    && mkdir -p /home/node/.local/bin /opt/eve/workspaces /opt/eve/cache /opt/eve/state /opt/eve/toolchains \
     && chown -R node:node /home/node /opt/eve \
     && arch="$(dpkg --print-architecture)" \
     && case "$arch" in \
@@ -74,21 +74,13 @@ RUN set -eu; \
 
 # Harness CLIs at the exact versions locked in docker/harness-clis, installed
 # without lifecycle scripts into the root-owned /opt/harness-clis (install.sh).
-# The cc-mirror variants run the same Claude Code version as `claude`.
+# claude, mclaude and zai all run the one Claude Code install; an `mclaude`
+# command stays for scripts that call it by name.
 COPY docker/harness-clis/ /opt/harness-clis/
 RUN set -eu; \
     /opt/harness-clis/install.sh; \
-    claude_version="$(node -p 'require("/opt/harness-clis/package.json").dependencies["@anthropic-ai/claude-code"]')"; \
-    (HOME=/home/node cc-mirror quick --provider mirror --name mclaude --claude-version "$claude_version" --no-tweak --yes --no-shell-env 2>/dev/null || true) \
-    && (HOME=/home/node cc-mirror quick --provider zai --name zai --claude-version "$claude_version" --no-tweak --api-key "placeholder" --yes --no-shell-env 2>/dev/null || true) \
-    && if [ -f /home/node/.cc-mirror/zai/config/settings.json ]; then \
-         node -e "const fs=require('fs'); const f='/home/node/.cc-mirror/zai/config/settings.json'; const d=JSON.parse(fs.readFileSync(f)); delete d.env.ANTHROPIC_API_KEY; fs.writeFileSync(f,JSON.stringify(d,null,2));" 2>/dev/null || true; \
-       fi \
-    && if [ -x /home/node/.local/bin/mclaude ]; then ln -sf /home/node/.local/bin/mclaude /usr/local/bin/mclaude; \
-       else printf '#!/bin/sh\nexec claude "$@"\n' > /usr/local/bin/mclaude && chmod +x /usr/local/bin/mclaude; fi \
-    && if [ -x /home/node/.local/bin/zai ]; then ln -sf /home/node/.local/bin/zai /usr/local/bin/zai; \
-       else printf '#!/bin/sh\nexec claude "$@"\n' > /usr/local/bin/zai && chmod +x /usr/local/bin/zai; fi \
-    && chown -R node:node /home/node
+    printf '#!/bin/sh\nexec claude "$@"\n' > /usr/local/bin/mclaude && chmod +x /usr/local/bin/mclaude; \
+    chown -R node:node /home/node
 
 ARG EVE_BUILD_VERSION=dev
 ARG EVE_BUILD_SHA=unknown
@@ -117,6 +109,20 @@ COPY --from=build /app/packages/cli/dist ./packages/cli/dist
 COPY --from=build /app/packages/cli/bin ./packages/cli/bin
 COPY --from=build /app/packages/cli/package.json ./packages/cli/
 RUN ln -sf /app/packages/eve-agent-cli/bin/eve-agent-cli.js /usr/local/bin/eve-agent-cli
+# V8 compile cache for the agent CLI bundle: the CLI's bin loads the bundle
+# with it, so a start skips compiling it. Node keys a cache by the user that
+# runs it, so it is filled as `node`, then handed back to root and made
+# read-only (job code runs as `node` too). The build fails unless `node` gets
+# a hit.
+ARG CLI_CACHE=/app/packages/eve-agent-cli/dist/.compile-cache
+RUN install -d -o node -g node "$CLI_CACHE"
+USER node
+RUN timeout 60 node /app/packages/eve-agent-cli/bin/eve-agent-cli.js --help > /dev/null
+USER root
+RUN chown -R root:root "$CLI_CACHE" && chmod -R a+rX,go-w "$CLI_CACHE"
+USER node
+RUN NODE_DEBUG_NATIVE=COMPILE_CACHE timeout 60 node /app/packages/eve-agent-cli/bin/eve-agent-cli.js --help 2>&1 >/dev/null | grep -q 'index.bundle.js was accepted'
+USER root
 RUN ln -sf /app/packages/cli/bin/eve.js /usr/local/bin/eve
 # Execute-only copy of node for the runtime itself. The kernel marks a process
 # non-dumpable when it executes a binary its user cannot read, so harnesses

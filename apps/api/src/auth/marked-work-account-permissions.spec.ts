@@ -33,7 +33,7 @@ pipelines:
           command: "true"
 `;
 
-/** user_bot and user_person are plain members of org_a (the member role includes orgs:create). */
+/** user_bot and user_person are plain members of org_a. No org role holds orgs:create: only a system admin creates an org. */
 const m = vi.hoisted(() => {
   const jobs: Array<Record<string, unknown>> = [];
   let n = 0;
@@ -145,10 +145,9 @@ describe('work started with an org-bound token never carries account-level permi
     }
   });
 
-  it("but a person's own work keeps what their role gives", async () => {
-    await new WorkflowsService(rawSql, access()).invoke('proj_a', 'tidy', undefined, false, 'user_person');
-
-    expect(m.jobs.find((j) => j.step_name === 'sweep')?.token_permissions).toEqual(['jobs:read', 'orgs:create']);
+  it("and a person's own work cannot ask for it either: no org role holds it", async () => {
+    await expect(new WorkflowsService(rawSql, access()).invoke('proj_a', 'tidy', undefined, false, 'user_person'))
+      .rejects.toThrow(/requests permission "orgs:create" that the invoking actor does not hold/);
   });
 
   it('when mint-job-token signs the job token', async () => {

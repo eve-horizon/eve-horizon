@@ -125,6 +125,11 @@ export const RESERVED_ALIASES = new Set([
   'health',
   'sso',
   'registry',
+  // Where the dashboard's origin is derived from the SSO's domain, an alias
+  // of this name would be taken for the Eve dashboard.
+  'dashboard',
+  'auth',
+  'ingress',
 ]);
 
 type IngressAliasMapWithMeta = Map<string, string> & {
@@ -430,6 +435,26 @@ export interface PlatformHostConfig {
   SUPABASE_AUTH_EXTERNAL_URL?: string;
   EVE_REGISTRY_HOST?: string;
   EVE_PLATFORM_INGRESS_HOSTNAME?: string;
+  EVE_DASHBOARD_URL?: string;
+}
+
+/**
+ * The Eve dashboard's origin: EVE_DASHBOARD_URL, else the SSO URL with `sso.`
+ * read as `dashboard.`; null when neither gives one.
+ */
+export function getDashboardOrigin(config: { EVE_DASHBOARD_URL?: string; EVE_SSO_URL?: string }): string | null {
+  try {
+    if (config.EVE_DASHBOARD_URL) return new URL(config.EVE_DASHBOARD_URL).origin;
+  } catch {
+    // fall back to the SSO URL
+  }
+  try {
+    const sso = config.EVE_SSO_URL ? new URL(config.EVE_SSO_URL) : null;
+    if (!sso || !sso.hostname.startsWith('sso.')) return null;
+    return `${sso.protocol}//dashboard.${sso.hostname.slice('sso.'.length)}${sso.port ? `:${sso.port}` : ''}`;
+  } catch {
+    return null;
+  }
 }
 
 function hostOf(value: string | undefined): string | null {
@@ -446,7 +471,8 @@ function hostOf(value: string | undefined): string | null {
 /**
  * Domains no project may claim as a custom domain, each covering itself and
  * all its subdomains: the explicit `EVE_RESERVED_DOMAINS` list plus the
- * platform's own hosts (API, SSO, auth, registry and platform ingress).
+ * platform's own hosts (API, SSO, dashboard, auth, registry and platform
+ * ingress).
  * A tenant ingress on one of those hosts would capture platform traffic once
  * DNS has an apex or wildcard record pointing at the shared ingress.
  */
@@ -463,6 +489,7 @@ export function getReservedPlatformDomains(config: PlatformHostConfig): string[]
     config.SUPABASE_AUTH_EXTERNAL_URL,
     config.EVE_REGISTRY_HOST,
     config.EVE_PLATFORM_INGRESS_HOSTNAME,
+    getDashboardOrigin(config) ?? undefined,
   ]) {
     const host = hostOf(value);
     if (host) reserved.add(host);

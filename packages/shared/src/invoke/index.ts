@@ -127,6 +127,9 @@ export {
   classifyClaudeToken,
   selectClaudeAuth,
   scrubClaudeAuthEnv,
+  isClaudeCodeRoutingKey,
+  CLAUDE_CODE_PROVIDER_SWITCHES,
+  pinClaudeCodeRouting,
   prepareClaudeRuntimeConfig,
   materializeClaudeCredentials,
   redactAuthDecision,
@@ -232,9 +235,12 @@ export {
   buildRunnerPodSpec,
   DEFAULT_ORG_FS_CLAIM,
   RUNNER_CONTAINER_ARGS,
+  RUNNER_CONTAINER_COMMAND,
+  RUNNER_NODUMP_LIBRARY,
   RUNNER_UID,
   type RunnerPodOptions,
   type RunnerResources,
 } from './runner-manifests.js';
 export { codexAccountIdOf, codexApiKeyOf, verifiedCodexAccountId, CODEX_ID_TOKEN_ISSUER, CODEX_ID_TOKEN_JWKS_URL, type Jwks } from './codex-id-token.js';
 export * from './runner-sandbox.js';
+export * from './runner-startup.js';

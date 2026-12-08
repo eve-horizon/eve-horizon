@@ -353,8 +353,8 @@ x-eve:
     # Local pack
     - source: ./skillpacks/my-pack
 
-    # Remote pack (ref required for remote sources)
-    - source: eve-horizon/eve-skillpacks
+    # Remote pack (ref required for remote sources; skills under skills/<name>/)
+    - source: eve-horizon/eve-software-factory
       ref: 0123456789abcdef0123456789abcdef01234567
 
     # Per-pack override (optional)
@@ -1074,7 +1074,8 @@ Values may be literals or `${secret.KEY}` placeholders. Other `${...}`
 expressions are rejected, and the merged object must fit the job
 `env_overrides` size limit. Some names are reserved, matched in any case:
 
-- platform variables such as `EVE_*`, `PATH`, `HOME` and `NODE_OPTIONS`, and
+- platform variables such as `EVE_*`, `PATH`, `HOME`, `NODE_OPTIONS` and
+  `NODE_COMPILE_CACHE`, and
   model provider credentials (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
   `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`, `CODEX_AUTH_JSON`,
   `CODEX_OAUTH_ACCESS_TOKEN`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`,

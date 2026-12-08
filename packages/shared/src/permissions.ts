@@ -51,6 +51,8 @@ export const ALL_PERMISSIONS = [
   'notifications:send',
   // Private Endpoints
   'endpoints:read', 'endpoints:write',
+  // App users (people enrolled in one project's app, with no org)
+  'app_users:read', 'app_users:write',
   // System
   'system:read', 'system:admin',
 ] as const;
@@ -265,6 +267,15 @@ export function isPlatformPermission(permission: string): boolean {
 }
 
 /**
+ * Permissions only a system admin may hold or hand out: platform permissions
+ * and creating orgs. Custom roles and service-principal scopes that name one
+ * are refused for anyone else.
+ */
+export function isSystemAdminOnlyPermission(permission: string): boolean {
+  return isPlatformPermission(permission) || permission === 'orgs:create';
+}
+
+/**
  * Split permissions declared for a job token when no user started the job
  * (event triggers, schedules, internal runs): platform permissions and those
  * that need a user ({@link isUserActorOnlyPermission}) are withheld, everything
@@ -285,10 +296,19 @@ export function splitNoActorJobPermissions(requested: readonly string[]): { gran
 }
 
 /**
+ * Permissions a job token never carries, whoever starts the job: managing an
+ * app's own customers (app users) is for that app's deployed service only.
+ */
+export const NEVER_IN_JOB_TOKENS: readonly Permission[] = ['app_users:read', 'app_users:write'];
+
+const NEVER_IN_JOB_TOKENS_SET: ReadonlySet<string> = new Set<string>(NEVER_IN_JOB_TOKENS);
+
+/**
  * The permissions a job token may carry, applied when it is minted and again
- * when it is verified: never platform permissions, permissions that need a
- * user ({@link isUserActorOnlyPermission}) only for a job that a user started,
- * and no account-level permissions for work started with an org-bound token.
+ * when it is verified: never platform permissions or
+ * {@link NEVER_IN_JOB_TOKENS}, permissions that need a user
+ * ({@link isUserActorOnlyPermission}) only for a job that a user started, and
+ * no account-level permissions for work started with an org-bound token.
  */
 export function clampJobTokenPermissions(
   requested: readonly string[],
@@ -297,6 +317,7 @@ export function clampJobTokenPermissions(
   return [...new Set(requested)].filter(
     (permission) =>
       !isPlatformPermission(permission)
+      && !NEVER_IN_JOB_TOKENS_SET.has(permission)
       && (options.hasActor || !isUserActorOnlyPermission(permission))
       && !(options.userSecretsExcluded && isAccountLevelPermission(permission)),
   );

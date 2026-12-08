@@ -271,24 +271,25 @@ describe('findings from the public origin check', () => {
   });
 });
 
-describe('SsoSessionService.checkOrigin under audit and legacy', () => {
-  it('under audit, reports the profile and records an origin strict would refuse', async () => {
+describe('SsoSessionService.checkOrigin under audit and legacy: the same rule as strict', () => {
+  it('under audit, refuses and records an origin the project does not own', async () => {
     const { service } = build('audit');
     await expect(service.checkOrigin({ origin: null, project_id: SHOP, purpose: 'session' }))
-      .resolves.toEqual({ profile: 'audit', allowed: false });
+      .resolves.toEqual({ profile: 'strict', allowed: false });
     expect(state.findings.map((f) => f.rule)).toEqual(['sso.session_origin']);
   });
 
-  it('under audit, records nothing for an origin strict allows', async () => {
+  it("under audit, allows the project's own host and records nothing", async () => {
     const { service } = build('audit');
-    await service.checkOrigin({ origin: ALIAS_ORIGIN, project_id: SHOP, purpose: 'session' });
+    await expect(service.checkOrigin({ origin: ALIAS_ORIGIN, project_id: SHOP, purpose: 'session' }))
+      .resolves.toEqual({ profile: 'strict', allowed: true });
     expect(state.findings).toEqual([]);
   });
 
-  it('under legacy, records nothing', async () => {
+  it('under legacy, refuses too, and records nothing', async () => {
     const { service } = build('legacy');
     await expect(service.checkOrigin({ origin: null, project_id: SHOP, purpose: 'session' }))
-      .resolves.toEqual({ profile: 'legacy', allowed: false });
+      .resolves.toEqual({ profile: 'strict', allowed: false });
     expect(state.findings).toEqual([]);
   });
 });
@@ -353,48 +354,49 @@ describe('SsoSessionService.issueSessionToken', () => {
     });
   });
 
-  describe('under audit', () => {
-    it('gives an app the full token, as today, and records that strict would give an audience token', async () => {
-      const { service, authService } = build('audit');
-      signInAs(authService, 'user_member');
+  for (const profile of ['audit', 'legacy'] as const) {
+    describe(`under ${profile}: the same tokens as strict`, () => {
+      it('gives an app an audience token, never the platform token', async () => {
+        const { service, authService } = build(profile);
+        signInAs(authService, 'user_member');
 
-      const issued = await service.issueSessionToken('gotrue-token', { origin: ALIAS_ORIGIN, project_id: SHOP });
+        const issued = await service.issueSessionToken('gotrue-token', { origin: ALIAS_ORIGIN, project_id: SHOP });
 
-      expect(decode(issued.access_token)).not.toHaveProperty('aud');
-      expect(state.findings.map((f) => f.rule)).toEqual(['sso.audience_token']);
+        const claims = decode(issued.access_token);
+        expect(claims).toMatchObject({ sub: 'user_member', aud: `eve-app:${SHOP}:prod` });
+        expect(claims).not.toHaveProperty('orgs');
+      });
+
+      it("refuses a visitor the app's access policy does not admit", async () => {
+        const { service, authService } = build(profile);
+        signInAs(authService, 'user_outsider');
+
+        await expect(
+          service.issueSessionToken('gotrue-token', { origin: ALIAS_ORIGIN, project_id: SHOP }),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+        expect(state.findings.map((f) => f.rule)).toEqual(profile === 'audit' ? ['sso.app_access'] : []);
+      });
+
+      it('refuses an origin the project does not own', async () => {
+        const { service, authService } = build(profile);
+        signInAs(authService, 'user_member');
+
+        await expect(
+          service.issueSessionToken('gotrue-token', { origin: 'https://portal.b.example', project_id: SHOP }),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+        await expect(
+          service.issueSessionToken('gotrue-token', { origin: null, project_id: null }),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+      });
+
+      it('still gives the dashboard the platform token', async () => {
+        const { service, authService } = build(profile);
+        signInAs(authService, 'user_member');
+
+        const issued = await service.issueSessionToken('gotrue-token', { origin: DASHBOARD, project_id: null });
+
+        expect(decode(issued.access_token)).not.toHaveProperty('aud');
+      });
     });
-
-    it('gives a visitor the app does not admit a token, and records that strict would refuse', async () => {
-      const { service, authService } = build('audit');
-      signInAs(authService, 'user_outsider');
-
-      const issued = await service.issueSessionToken('gotrue-token', { origin: ALIAS_ORIGIN, project_id: SHOP });
-
-      expect(decode(issued.access_token)).not.toHaveProperty('aud');
-      expect(state.findings.map((f) => f.rule)).toContain('sso.app_access');
-    });
-
-    it('gives a token to an origin strict would refuse, and records it', async () => {
-      const { service, authService } = build('audit');
-      signInAs(authService, 'user_member');
-
-      await service.issueSessionToken('gotrue-token', { origin: null, project_id: null });
-
-      expect(state.findings).toEqual([
-        expect.objectContaining({ rule: 'sso.session_origin', actor_type: 'user', actor_id: 'user_member' }),
-      ]);
-    });
-  });
-
-  describe('under legacy', () => {
-    it('gives the full token and records nothing', async () => {
-      const { service, authService } = build('legacy');
-      signInAs(authService, 'user_outsider');
-
-      const issued = await service.issueSessionToken('gotrue-token', { origin: ALIAS_ORIGIN, project_id: SHOP });
-
-      expect(decode(issued.access_token)).not.toHaveProperty('aud');
-      expect(state.findings).toEqual([]);
-    });
-  });
+  }
 });

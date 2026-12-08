@@ -119,10 +119,9 @@ RUN corepack enable
 # Directory purposes:
 #   /home/node/.npm          - npm cache
 #   /home/node/.cache        - general cache (pnpm, etc)
-#   /home/node/.local/bin    - cc-mirror installs CLI tools here
+#   /home/node/.local/bin    - user-installed CLI tools
 #   /home/node/.local/share  - XDG data directory
 #   /home/node/.claude       - claude code credentials
-#   /home/node/.cc-mirror    - cc-mirror config
 #   /home/node/.code         - every code auth
 #   /home/node/.codex        - openai codex auth
 #   /home/node/.config       - XDG config directory
@@ -182,6 +181,22 @@ RUN pnpm --filter @eve/shared build \
     && pnpm --filter @eve/worker build
 
 # =============================================================================
+# Stage: nodump
+# Purpose: eve-nodump.so, which runner pods preload into their own processes
+#          (docker/worker/eve-nodump.c). Built on the runtime's base image so it
+#          links against the same C library; the compiler stays in this stage.
+# =============================================================================
+FROM ${NODE_BASE_IMAGE} AS nodump
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY docker/worker/eve-nodump.c /src/eve-nodump.c
+RUN mkdir -p /out \
+    && gcc -shared -fPIC -O2 -Wall -Wextra -Werror -o /out/eve-nodump.so /src/eve-nodump.c
+
+# =============================================================================
 # Stage: runtime-setup
 # Purpose: Common runtime setup shared by all toolchain variants
 #          Includes global npm packages, directories, git config, entrypoints
@@ -198,7 +213,6 @@ FROM node-image AS runtime-setup
 # Harness sizes (approximate):
 #   - gemini-cli:  440MB
 #   - codex:       355MB
-#   - cc-mirror:    92MB (multi-harness router, recommended)
 #   - code:         88MB
 #   - claude-code:  84MB
 #   - skills:        ~4MB (skill management, skills.sh)
@@ -208,7 +222,6 @@ ARG INSTALL_CODEX=true
 ARG INSTALL_GEMINI=true
 ARG INSTALL_CODE=true
 ARG INSTALL_PI=true
-ARG INSTALL_MIRROR=true
 ARG INSTALL_SKILLS=true
 
 # Harness CLIs at the exact versions locked in docker/harness-clis, installed
@@ -217,26 +230,10 @@ ARG INSTALL_SKILLS=true
 COPY docker/harness-clis/ /opt/harness-clis/
 RUN /opt/harness-clis/install.sh
 
-# Create cc-mirror variants (mclaude, zai) for harness invocation, on the same
-# Claude Code version as `claude`. A variant that cannot be built fails the
-# image build: the entrypoint installs nothing at start, so a variant missing
-# from the image would leave its harness unavailable.
-# Note: This runs as root but creates files in /home/node/.cc-mirror and /home/node/.local/bin
-# The zai API key is stripped from settings.json after creation - keys are passed via env at runtime
-# Without cc-mirror (INSTALL_MIRROR=false), mclaude is a shim for claude.
-RUN set -eu; \
-    if command -v cc-mirror >/dev/null 2>&1; then \
-      claude_version="$(node -p 'require("/opt/harness-clis/package.json").dependencies["@anthropic-ai/claude-code"]')"; \
-      HOME=/home/node cc-mirror quick --provider mirror --name mclaude --claude-version "$claude_version" --no-tweak --yes --no-shell-env; \
-      # Z.ai provider (GLM models). cc-mirror needs an API key to create the
-      # variant; the placeholder is stripped so the runtime env var takes
-      # precedence (the wrapper exports settings.json env vars over it).
-      HOME=/home/node cc-mirror quick --provider zai --name zai --claude-version "$claude_version" --no-tweak --api-key "placeholder" --yes --no-shell-env; \
-      node -e "const fs=require('fs'); const f='/home/node/.cc-mirror/zai/config/settings.json'; const d=JSON.parse(fs.readFileSync(f)); delete d.env.ANTHROPIC_API_KEY; fs.writeFileSync(f,JSON.stringify(d,null,2));"; \
-      test -x /home/node/.local/bin/mclaude; \
-      test -x /home/node/.local/bin/zai; \
-      chown -R node:node /home/node/.cc-mirror /home/node/.local; \
-    elif command -v claude >/dev/null 2>&1; then \
+# claude, mclaude and zai all run the one Claude Code install (eve-agent-cli
+# starts `claude`; zai's env points it at Z.ai). An `mclaude` command stays
+# for scripts that call it by name.
+RUN if command -v claude >/dev/null 2>&1; then \
       printf '#!/bin/sh\nexec claude "$@"\n' > /usr/local/bin/mclaude && chmod +x /usr/local/bin/mclaude; \
     fi
 
@@ -259,7 +256,6 @@ RUN mkdir -p \
     /home/node/.local/bin \
     /home/node/.local/share \
     /home/node/.claude \
-    /home/node/.cc-mirror \
     /home/node/.code \
     /home/node/.codex \
     /home/node/.config \
@@ -289,6 +285,14 @@ COPY docker/worker/in-cluster.kubeconfig /etc/eve/kube/in-cluster.kubeconfig
 RUN chown -R root:root /etc/eve/kube \
     && chmod 0755 /etc/eve/kube \
     && chmod 0444 /etc/eve/kube/in-cluster.kubeconfig
+
+# The library runner pods preload (LD_PRELOAD) to make tini, the entrypoint and
+# the runner non-dumpable, in place of the execute-only copies above, which
+# gVisor cannot load. Root-owned and read-only, so job code cannot replace it.
+COPY --from=nodump /out/eve-nodump.so /usr/local/lib/eve/eve-nodump.so
+RUN chown -R root:root /usr/local/lib/eve \
+    && chmod 0755 /usr/local/lib/eve \
+    && chmod 0444 /usr/local/lib/eve/eve-nodump.so
 
 # Configure git identity for automated commits (eve-worker skills install)
 RUN git config --system user.email "eve-worker@eve-horizon.local" \
@@ -331,6 +335,29 @@ COPY --from=build /app/packages/cli/package.json ./packages/cli/
 
 # Link CLIs globally
 RUN ln -s /app/packages/cli/bin/eve.js /usr/local/bin/eve
+
+# V8 compile caches for the runner and agent CLI bundles: dist/runner/start.js
+# and the CLI's bin load each bundle with its cache, so a start skips
+# compiling it. Node keys a cache by the user that runs it, so it is filled as
+# `node` (the runner starts until it listens, the CLI prints its help), then
+# handed back to root and made read-only: job code, which runs as `node` too,
+# must never be able to write a cache another process would run. The build
+# fails unless `node` gets a hit on both.
+ARG RUNNER_CACHE=/app/apps/worker/dist/runner/.compile-cache
+ARG CLI_CACHE=/app/packages/eve-agent-cli/dist/.compile-cache
+ARG RUN_RUNNER_UNTIL_LISTENING="const h = require('node:http'), listen = h.Server.prototype.listen; h.Server.prototype.listen = function () { this.once('listening', () => process.exit(0)); return listen.apply(this, arguments); }; require('./dist/runner/start.js');"
+RUN install -d -o node -g node "$RUNNER_CACHE" "$CLI_CACHE"
+USER node
+RUN cd /app/apps/worker \
+    && WORKER_PORT=0 EVE_REQUIRE_ENVIRON_PROTECTION=false timeout 120 node --disable-sigusr1 -e "$RUN_RUNNER_UNTIL_LISTENING" \
+    && timeout 60 node /app/packages/eve-agent-cli/bin/eve-agent-cli.js --help > /dev/null
+USER root
+RUN chown -R root:root "$RUNNER_CACHE" "$CLI_CACHE" && chmod -R a+rX,go-w "$RUNNER_CACHE" "$CLI_CACHE"
+USER node
+RUN cd /app/apps/worker \
+    && WORKER_PORT=0 EVE_REQUIRE_ENVIRON_PROTECTION=false NODE_DEBUG_NATIVE=COMPILE_CACHE timeout 120 node --disable-sigusr1 -e "$RUN_RUNNER_UNTIL_LISTENING" 2>&1 >/dev/null | grep -q 'main.bundle.js was accepted' \
+    && NODE_DEBUG_NATIVE=COMPILE_CACHE timeout 60 node /app/packages/eve-agent-cli/bin/eve-agent-cli.js --help 2>&1 >/dev/null | grep -q 'index.bundle.js was accepted'
+USER root
 
 WORKDIR /app/apps/worker
 USER node
@@ -581,7 +608,6 @@ RUN mkdir -p \
     /home/node/.local/bin \
     /home/node/.local/share \
     /home/node/.claude \
-    /home/node/.cc-mirror \
     /home/node/.code \
     /home/node/.codex \
     /home/node/.config \

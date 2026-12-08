@@ -2988,6 +2988,7 @@ type ExecutionReceiptV2Like = {
   scope?: { attempt_id?: string; job_id?: string };
   timing?: { wall_ms?: number | null; billable_ms?: number | null };
   phases?: Record<string, number | null | undefined>;
+  startup?: Record<string, unknown> | null;
   llm?: {
     total_calls?: number;
     totals?: {
@@ -3200,6 +3201,35 @@ function formatReceiptText(receipt: ExecutionReceiptV2Like): void {
     const value = phases[key] as number | null | undefined;
     const percent = pct(value, wallMs ?? null);
     console.log(`  ${label.padEnd(12)} ${formatMs(value)}${percent ? ` (${percent})` : ''}`);
+  }
+
+  // Where orchestrator_ms went, for a job run in a runner pod.
+  const startup = receipt.startup;
+  if (startup) {
+    const how = startup.backend === 'sandbox' ? (startup.warm ? 'warm claim' : 'cold claim') : 'pod created';
+    console.log('');
+    console.log(`Runner start-up (${startup.runner_class ?? 'job'}, ${how}${startup.node ? ` on ${startup.node}` : ''}):`);
+    const startupKeys: Array<[string, string]> = [
+      ['prepare_ms', 'Prepare'],
+      ['handoff_ms', '  Handoff'],
+      ['egress_ms', 'Egress'],
+      ['fallback_ms', 'Claim given up'],
+      ['create_ms', 'Create'],
+      ['ready_ms', 'Pod ready'],
+      ['schedule_ms', '  Schedule'],
+      ['volume_ms', '  Volume'],
+      ['init_ms', '  Init'],
+      ['pull_ms', '  Pull'],
+      ['start_ms', '  Start'],
+      ['boot_ms', '  Boot'],
+      ['health_ms', 'Health'],
+      ['submit_ms', 'Submit'],
+    ];
+    for (const [key, label] of startupKeys) {
+      const value = startup[key] as number | null | undefined;
+      if (value === null || value === undefined) continue;
+      console.log(`  ${label.padEnd(12)} ${formatMs(value)}`);
+    }
   }
 
   console.log('');

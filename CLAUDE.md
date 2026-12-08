@@ -174,7 +174,7 @@ CLI is a thin REST wrapper; only `EVE_API_URL` needed. Visual: [system-overview.
 | Decision | Rationale | Doc |
 | --- | --- | --- |
 | 7 harnesses via eve-agent-cli | Uniform invocation | [harness-execution.md](./docs/system/harness-execution.md) |
-| Job (not Task) terminology | Avoid cc-mirror Task* tool collision | [job-api.md](./docs/system/job-api.md) |
+| Job (not Task) terminology | Avoid Claude Code Task* tool collision | [job-api.md](./docs/system/job-api.md) |
 | Hierarchical job IDs | `{slug}-{hash8}` root, `{parent}.{n}` children | [job-api.md](./docs/system/job-api.md) |
 | Phase-based lifecycle | idea → backlog → ready → active → review → done | [job-api.md](./docs/system/job-api.md) |
 | Single repo per project | Simplifies execution + config | [configuration-model-refactor.md](./docs/system/configuration-model-refactor.md) |

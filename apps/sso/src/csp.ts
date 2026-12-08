@@ -6,11 +6,14 @@ import type express from 'express';
  * with this response's nonce, so markup that slips past escaping cannot run
  * script. Styles, images and form targets are left open (pages carry inline
  * styles and app logos, and sign-in forms redirect to GoTrue and apps).
+ * No page may be framed: the SSO shares a site with apps on the cluster
+ * domain, so a framed confirmation button would be a one-click sign-in.
  */
 export function contentSecurityPolicy(_req: express.Request, res: express.Response, next: express.NextFunction): void {
   const nonce = randomBytes(16).toString('base64');
   res.locals.cspNonce = nonce;
-  res.setHeader('Content-Security-Policy', `script-src 'nonce-${nonce}'; object-src 'none'; base-uri 'none'`);
+  res.setHeader('Content-Security-Policy', `script-src 'nonce-${nonce}'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`);
+  res.setHeader('X-Frame-Options', 'DENY');
   next();
 }
 

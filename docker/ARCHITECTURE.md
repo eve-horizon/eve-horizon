@@ -61,10 +61,9 @@ The worker Dockerfile pre-creates these directories owned by `node:node`:
 /opt/eve/workspaces      # Workspace root (volume mount point)
 /home/node/.npm          # npm cache
 /home/node/.cache        # General cache (pnpm, etc)
-/home/node/.local/bin    # cc-mirror installs CLI tools here
+/home/node/.local/bin    # user-installed CLI tools
 /home/node/.local/share  # XDG data directory
 /home/node/.claude       # Claude Code credentials
-/home/node/.cc-mirror    # cc-mirror config
 /home/node/.code         # Every Code auth
 /home/node/.codex        # OpenAI Codex auth
 /home/node/.config       # XDG config directory

@@ -35,6 +35,8 @@ type RunningAttemptWatchdogCandidate = {
   action_type: string | null;
   hints: Record<string, unknown> | null;
   parent_id: string | null;
+  /** The last reason the worker recorded that the attempt's runner pod was not ready (runtime_meta.pod_wait). */
+  pod_wait_reason?: string | null;
 };
 
 export function evaluateRunningAttemptHealth(params: {
@@ -78,15 +80,18 @@ export function evaluateAttemptInitHealth(params: {
   startedAt: Date;
   initTimeoutSeconds: number;
   now?: Date;
+  /** Why its runner pod was not ready when last seen, so the failure says more than the timeout. */
+  podWaitReason?: string | null;
 }): RunningAttemptHealth {
   const now = params.now ?? new Date();
   const elapsedSeconds = Math.floor((now.getTime() - params.startedAt.getTime()) / 1000);
   const timeoutLimit = Math.max(1, params.initTimeoutSeconds);
 
   if (elapsedSeconds >= timeoutLimit) {
+    const lastSeen = params.podWaitReason ? `; runner pod last seen: ${params.podWaitReason}` : '';
     return {
       stale: true,
-      reason: `Attempt did not reach runtime acceptance within ${timeoutLimit}s of claim (${elapsedSeconds}s elapsed)`,
+      reason: `Attempt did not reach runtime acceptance within ${timeoutLimit}s of claim (${elapsedSeconds}s elapsed)${lastSeen}`,
       errorCode: 'attempt_init_timeout',
     };
   }
@@ -355,7 +360,8 @@ export class RecoveryService {
         j.execution_type,
         j.action_type,
         j.hints,
-        j.parent_id
+        j.parent_id,
+        a.runtime_meta->'pod_wait'->>'reason' AS pod_wait_reason
       FROM job_attempts a
       JOIN jobs j ON j.id = a.job_id
       WHERE a.status = 'running'
@@ -369,6 +375,7 @@ export class RecoveryService {
         const health = evaluateAttemptInitHealth({
           startedAt: candidate.started_at,
           initTimeoutSeconds,
+          podWaitReason: candidate.pod_wait_reason,
         });
         if (!health.stale || !health.reason || !health.errorCode) continue;
         await this.failRunningAttemptFromWatchdog(

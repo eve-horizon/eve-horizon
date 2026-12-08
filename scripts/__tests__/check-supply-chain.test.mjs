@@ -89,28 +89,11 @@ describe('Dockerfile packages', () => {
     );
   });
 
-  it('rejects cc-mirror quick without --no-tweak, which fetches tweakcc at build time', () => {
-    const offences = checkDockerfile(
-      [
-        'FROM scratch',
-        'RUN set -eu; \\',
-        '    HOME=/home/node cc-mirror quick --provider mirror --name mclaude --yes --no-shell-env; \\',
-        '    HOME=/home/node cc-mirror quick --provider zai --name zai --no-tweak --yes',
-        'RUN cc-mirror quick --provider mirror --name a --no-tweak && cc-mirror quick --provider zai --name b --no-tweak',
-        'RUN cc-mirror update mclaude',
-      ].join('\n'),
-    );
-    assert.deepEqual(
-      offences.map(({ line, message }) => `${line} ${message}`),
-      ['3 cc-mirror quick without --no-tweak fetches tweakcc through npx at build time, falling back to tweakcc@latest'],
-    );
-  });
-
   it('rejects npx, pnpm add, yarn add and pip install without an exact version', () => {
     const offences = checkDockerfile(
       [
         'FROM scratch',
-        'RUN npx --yes cc-mirror quick && npx -y tool@1.2.3 run && npx -p helper@^1 -p other@2.0.0 cmd arg',
+        'RUN npx --yes pkg-x run && npx -y tool@1.2.3 run && npx -p helper@^1 -p other@2.0.0 cmd arg',
         'RUN pnpm add -g pkg-a && pnpm --filter app add pkg-b@1.0.0 && yarn add pkg-c@~1.0.0 && yarn global add pkg-d@2.0.0',
         'RUN pip3 install --break-system-packages uv \\',
         '    && python3 -m pip install --no-cache-dir "req[extra]==1.2.3" "loose>=1.0" -r requirements.txt . \\',
@@ -121,9 +104,8 @@ describe('Dockerfile packages', () => {
     assert.deepEqual(
       offences.map(({ line, message }) => `${line} ${message}`),
       [
-        '2 npx package cc-mirror has no exact version',
+        '2 npx package pkg-x has no exact version',
         '2 npx package helper@^1 has no exact version',
-        '2 cc-mirror quick without --no-tweak fetches tweakcc through npx at build time, falling back to tweakcc@latest',
         '3 pnpm package pkg-a has no exact version',
         '3 yarn package pkg-c@~1.0.0 has no exact version',
         '4 pip package uv has no exact version',
@@ -291,25 +273,15 @@ describe('repository scan', () => {
 });
 
 describe('the worker image', () => {
-  // The entrypoint installs nothing at start, so a variant hidden as built
-  // would leave its harness silently missing (or, for zai, holding the
-  // placeholder key that overrides the runtime one).
-  it('fails its build when a cc-mirror variant cannot be built', async () => {
+  // claude, mclaude and zai all run the one Claude Code install: no second
+  // copy (a cc-mirror variant) is built into the image.
+  it('builds no second Claude Code copy', async () => {
     const { readFileSync } = await import('node:fs');
-    // As Docker reads it: comment lines dropped (also inside a continued
-    // instruction), then continuation lines joined.
-    const run = readFileSync(join(ROOT, 'apps', 'worker', 'Dockerfile'), 'utf8')
-      .split(/\r?\n/)
-      .filter((line) => !/^\s*#/.test(line))
-      .join('\n')
-      .replace(/\\\n/g, ' ')
-      .split('\n')
-      .find((line) => /^RUN\b.*cc-mirror quick/.test(line));
-    assert.ok(run, 'the worker Dockerfile builds the cc-mirror variants');
-    assert.match(run, /^RUN set -eu;/, 'the variant step stops at the first failure');
-    assert.doesNotMatch(run, /\|\||2>\/dev\/null/, 'no failure in the variant step is hidden');
-    assert.match(run, /--name mclaude\b/);
-    assert.match(run, /--name zai\b/);
+    const dockerfile = readFileSync(join(ROOT, 'apps', 'worker', 'Dockerfile'), 'utf8');
+    const clis = JSON.parse(readFileSync(join(ROOT, 'docker', 'harness-clis', 'package.json'), 'utf8'));
+    assert.doesNotMatch(dockerfile, /cc-mirror/);
+    assert.equal(clis.dependencies['cc-mirror'], undefined);
+    assert.match(dockerfile, /exec claude "\$@"/, 'mclaude stays as a command that runs claude');
   });
 });
 
@@ -318,6 +290,26 @@ describe('the harness CLI lock', () => {
     const { execFileSync } = await import('node:child_process');
     const tracked = execFileSync('git', ['ls-files', 'docker/harness-clis/package-lock.json'], { encoding: 'utf8', cwd: ROOT }).trim();
     assert.equal(tracked, 'docker/harness-clis/package-lock.json');
+  });
+
+  // install.sh keeps only this system's build of a native package that comes
+  // in both a glibc and a musl build, and it tells them apart by the lock's
+  // `libc` field. npm 10 drops that field when it rewrites the lock, and the
+  // image then carries both builds (about 166 MB more).
+  it('records the libc of each native package that has both a glibc and a musl build', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { packages } = JSON.parse(readFileSync(join(ROOT, 'docker', 'harness-clis', 'package-lock.json'), 'utf8'));
+    const builds = new Map();
+    for (const path of Object.keys(packages)) {
+      const m = path.match(/^(.*-linux-[a-z0-9]+)(?:-(musl|gnu))?$/);
+      if (!m) continue;
+      const group = builds.get(m[1]) ?? [];
+      group.push(path);
+      builds.set(m[1], group);
+    }
+    const dual = [...builds.values()].filter((group) => group.some((p) => p.endsWith('-musl')) && group.some((p) => !p.endsWith('-musl')));
+    assert.ok(dual.length > 0, 'the lock has native packages in both builds');
+    for (const path of dual.flat()) assert.ok(packages[path].libc, `${path} has no libc in the lock: npm 11 does not add it back to an existing lock; start from the last lock that had it and redo the change with npm 11 or later`);
   });
 });
 

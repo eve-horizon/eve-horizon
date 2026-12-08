@@ -4,8 +4,10 @@ import { mapReasoningForMode } from './reasoning.js';
 import { normalizeClaudeCodeModelAlias } from '../model-aliases.js';
 
 /**
- * Factory for the two Claude Code adapters — identical except for the
- * harness name passed to config-dir resolution and auth.
+ * Factory for the two Claude Code adapters, identical except for the harness
+ * name passed to config-dir resolution and auth. Both run the one `claude`
+ * install; mclaude differs only in eve-agent-cli, where its default
+ * permission skips prompts.
  */
 function createClaudeFamilyAdapter(
   name: 'claude' | 'mclaude',
@@ -56,6 +58,10 @@ function createClaudeFamilyAdapter(
           ...auth.env,
           ANTHROPIC_BASE_URL: ctx.env.ANTHROPIC_BASE_URL,
           CLAUDE_CONFIG_DIR: effectiveConfigDir,
+          // A job needs the model API only. Claude Code's telemetry, error
+          // reporting and update checks cost about a second of its start
+          // (more where egress drops those hosts), and send job data nowhere useful.
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
         },
       };
     },
@@ -64,7 +70,7 @@ function createClaudeFamilyAdapter(
 
 export const mclaudeAdapter = createClaudeFamilyAdapter(
   'mclaude',
-  'Claude Code via cc-mirror (Anthropic).',
+  'Claude Code (Anthropic), skipping permission prompts by default.',
 );
 
 export const claudeAdapter = createClaudeFamilyAdapter(

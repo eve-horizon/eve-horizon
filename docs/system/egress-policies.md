@@ -28,7 +28,10 @@ Each environment namespace gets, by its project's profile:
 
 `eve-egress` selects every pod in the namespace and allows:
 
-- DNS to `kube-dns` in `kube-system`, on 53 (UDP and TCP);
+- DNS to `kube-dns` or `node-local-dns` pods in `kube-system`, on 53 (UDP
+  and TCP). On GKE Dataplane V2, NodeLocal DNSCache's `node-local-dns`
+  pods answer queries sent to the kube-dns Service address, so a rule
+  naming kube-dns alone drops every lookup;
 - the namespace itself;
 - `eve-api` pods in the platform namespace, on the API's public port
   (`4701`) only, never the internal port;
@@ -235,7 +238,7 @@ neither sync deletes the other's.
 |---|---|
 | `legacy` | None. A deploy or reconcile removes any Eve ingress policy it finds. |
 | `audit` | None: findings only. Each deploy, service job and reconcile records what `strict` would write (finding detail `policies`, `enforced: false`), and removes any Eve ingress policy it finds. Nothing is refused, and a project's own ingress policies stay exactly as it wrote them. |
-| `strict` | `eve-ingress-svc-<service>` for each service the ingress controller routes to or app-link consumers call, then `eve-ingress`. Each deploy, service job and reconcile records the set (`enforced: true`). |
+| `strict` | `eve-ingress-svc-<service>` for each service the ingress controller routes to or app-link consumers call, `eve-ingress-acme`, then `eve-ingress`. Each deploy, service job and reconcile records the set (`enforced: true`). |
 
 Removal on a move to `audit` or `legacy` (the profile change's reconcile,
 or the next deploy) touches only policies labelled
@@ -273,6 +276,22 @@ the label the deployer sets on them and selects its Service by) and admits:
   (its first declared port in the last synced manifest; any port of its
   pods when it declares none). A grant that names no service admits
   nothing.
+
+`eve-ingress-acme` selects cert-manager's HTTP-01 solver pods
+(`acme.cert-manager.io/http01-solver: "true"`) and admits the ingress
+controller on the solver's port, 8089. cert-manager starts a solver pod in
+the env namespace for each challenge, when it issues or renews a
+certificate for one of the env's hosts or custom domains, and deletes it
+after. The challenge (Let's Encrypt's request, and cert-manager's own self
+check before it) reaches the pod only through the ingress controller, and
+neither `eve-ingress` nor a per-service policy admits the controller to it.
+Without this policy no certificate issues under `strict` (the challenge
+fails cert-manager's self check), and one issued before the move to
+`strict` fails at renewal, about 30 days before it expires. Eve writes it
+in every `strict` env namespace; it selects nothing until a solver runs.
+After an upgrade to a release that has it, an existing `strict` env gets it
+at its next deploy, service job or reconcile: run `eve system security
+reconcile` once so none waits.
 
 Not admitted under `strict`: other tenants' namespaces and runners, the
 ingress controller to a service with no Ingress, app-link consumers to any
@@ -361,8 +380,8 @@ eve system settings set network.private_cidrs "198.18.0.0/15"
   under `strict`.
 - A managed database host name is resolved when the policy is written; if
   its address changes, `strict` blocks it until the next deploy or reconcile.
-- DNS is allowed to `kube-dns` pods only; a node-local DNS cache on a
-  link-local address is not covered.
+- DNS is allowed to `kube-dns` and `node-local-dns` pods. A node-local
+  DNS cache on the host network at a link-local address is not covered.
 - Ingress to tenant namespaces is the rule `network.ingress_isolation`
   (see [ingress isolation](#ingress-isolation)).
 
@@ -380,6 +399,12 @@ them, and they keep doing what they did:
   back; or delete `eve-egress` from their namespaces.
 - **Runner policies** select only `eve.horizon/runner=true`, which pods from
   earlier releases do not carry, so they affect nothing after a rollback.
+- **The solver policy:** a release before `eve-ingress-acme` deletes it at
+  the next deploy, service job or reconcile of a `strict` env, and certificates there
+  stop issuing and renewing again. Before rolling back past it, apply an
+  operator NetworkPolicy of the same shape (without the
+  `eve.horizon/ingress` label) to each `strict` env namespace that serves
+  a public host.
 - **Ingress isolation (0.1.328):** a release before it ignores
   `eve-ingress` and `eve-ingress-svc-*`. Under `audit` and `legacy` there
   are none. Under `strict` they keep applying with the peers they last had,

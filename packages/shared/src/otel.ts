@@ -1,10 +1,10 @@
-import { NodeSDK } from '@opentelemetry/sdk-node';
-import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
-import { Resource } from '@opentelemetry/resources';
-import { SemanticResourceAttributes } from '@opentelemetry/semantic-conventions';
-import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
-import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http';
-import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+// Only the API is imported up front. The SDK, exporters and
+// auto-instrumentations (about 2 MB of code, including the gRPC stack and the
+// GCP resource detector) load inside initOtel, and only when telemetry is on:
+// every service and the agent CLI import this module through @eve/shared, and
+// evaluating that code took about 1 s of each runner pod's boot under gVisor.
+// Instrumentation still starts at sdk.start(), as before.
+import type { NodeSDK } from '@opentelemetry/sdk-node';
 import { trace, type Span } from '@opentelemetry/api';
 
 let sdk: NodeSDK | null = null;
@@ -32,6 +32,24 @@ export async function initOtel(serviceName: string): Promise<void> {
     return;
   }
 
+  const [
+    { NodeSDK },
+    { getNodeAutoInstrumentations },
+    { Resource },
+    { SemanticResourceAttributes },
+    { OTLPTraceExporter },
+    { OTLPMetricExporter },
+    { PeriodicExportingMetricReader },
+  ] = await Promise.all([
+    import('@opentelemetry/sdk-node'),
+    import('@opentelemetry/auto-instrumentations-node'),
+    import('@opentelemetry/resources'),
+    import('@opentelemetry/semantic-conventions'),
+    import('@opentelemetry/exporter-trace-otlp-http'),
+    import('@opentelemetry/exporter-metrics-otlp-http'),
+    import('@opentelemetry/sdk-metrics'),
+  ]);
+
   const resource = new Resource({
     [SemanticResourceAttributes.SERVICE_NAME]: serviceName,
   });
@@ -53,14 +71,17 @@ export async function initOtel(serviceName: string): Promise<void> {
 
   await sdk.start();
 
-  const shutdown = async () => {
-    try {
-      await sdk?.shutdown();
-    } catch (error) {
-      console.error('OTEL shutdown failed', error);
-    }
-  };
+  process.on('SIGTERM', shutdownOtel);
+  process.on('SIGINT', shutdownOtel);
+}
 
-  process.on('SIGTERM', shutdown);
-  process.on('SIGINT', shutdown);
+/** Flush and stop the SDK started by initOtel (a no-op when it is off). */
+export async function shutdownOtel(): Promise<void> {
+  try {
+    await sdk?.shutdown();
+  } catch (error) {
+    console.error('OTEL shutdown failed', error);
+  } finally {
+    sdk = null;
+  }
 }

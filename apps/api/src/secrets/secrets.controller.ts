@@ -43,6 +43,7 @@ import { SecretsService } from './secrets.service.js';
 import { CurrentUser } from '../common/request-decorators.js';
 import type { AuthUser } from '../auth/auth.types.js';
 import { refuseProjectTokens } from '../auth/token-scope.js';
+import { ChecksOwnCaller } from '../auth/permission.decorator.js';
 
 @ApiTags('secrets')
 @ApiBearerAuth()
@@ -439,6 +440,7 @@ export class UserSecretsController {
     response: SecretResponseSchema,
     responseName: 'SecretResponse',
   })
+  @ChecksOwnCaller()
   async create(
     @CurrentUser() caller: AuthUser | undefined,
     @Param('user_id') userId: string,
@@ -458,6 +460,7 @@ export class UserSecretsController {
     response: SecretListResponseSchema,
     responseName: 'SecretListResponse',
   })
+  @ChecksOwnCaller()
   async list(
     @CurrentUser() caller: AuthUser | undefined,
     @Param('user_id') userId: string,
@@ -475,6 +478,7 @@ export class UserSecretsController {
     response: SecretMaskedResponseSchema,
     responseName: 'SecretMaskedResponse',
   })
+  @ChecksOwnCaller()
   async show(
     @CurrentUser() caller: AuthUser | undefined,
     @Param('user_id') userId: string,
@@ -493,6 +497,7 @@ export class UserSecretsController {
     response: SecretResponseSchema,
     responseName: 'SecretResponse',
   })
+  @ChecksOwnCaller()
   async update(
     @CurrentUser() caller: AuthUser | undefined,
     @Param('user_id') userId: string,
@@ -509,6 +514,7 @@ export class UserSecretsController {
     status: HttpStatus.NO_CONTENT,
     summary: 'Delete user secret',
   })
+  @ChecksOwnCaller()
   async remove(
     @CurrentUser() caller: AuthUser | undefined,
     @Param('user_id') userId: string,

@@ -2,9 +2,11 @@ import express from 'express';
 import type { Express } from 'express';
 import { currentFlowNonce, startSignInFlow } from '../cookies.js';
 import { fetchAppContext, internalApiPost } from '../gotrue-client.js';
-import { isAllowedRedirect, isValidWrapToken, signWrapCsrf, verifyWrapCsrf } from '../security.js';
+import { cspNonce } from '../csp.js';
+import { isAllowedRedirect, isAppUserLinkToken, isValidWrapToken, signWrapCsrf, verifyWrapCsrf } from '../security.js';
 import { ssoOrigin } from '../urls.js';
-import type { WrapConsumeResponse, WrapInspectResponse } from '../types.js';
+import type { AppUserLinkConfirmResponse, AppUserLinkInspectResponse, WrapConsumeResponse, WrapInspectResponse } from '../types.js';
+import { renderAppUserHandoffHtml } from '../views/app-user-handoff.js';
 import { renderInterstitialHtml } from '../views/interstitial.js';
 import { wrapExpiredHtml } from '../views/wrap-expired.js';
 
@@ -65,10 +67,99 @@ export function withFlowReturn(actionLink: string, sso: string, flow: string): s
   return link.toString();
 }
 
+const APP_USER_INSPECT = '/internal/app-users/links/inspect';
+const APP_USER_CONFIRM = '/internal/app-users/links/confirm';
+
+async function appNameFor(projectId: string | null) {
+  const context = projectId ? await fetchAppContext(projectId) : null;
+  return { appName: context?.branding?.app_name?.trim() || 'Eve Horizon', branding: context?.branding ?? null };
+}
+
+// ---------------------------------------------------------------------------
+// App users' sign-in links (`/m/mlw_<id>.<secret>`). The same scanner-safe
+// page, but nothing here touches GoTrue or sets an SSO session: the POST
+// confirms the link and hands a one-time code to the app's own callback in a
+// form POST. See docs/plans/app-users-plan.md.
+// ---------------------------------------------------------------------------
+
+async function appUserHead(link: string, res: express.Response): Promise<void> {
+  const inspect = await internalApiPost<AppUserLinkInspectResponse>(APP_USER_INSPECT, { link_token: link });
+  if (!inspect || !inspect.found || inspect.expired || inspect.consumed) {
+    res.status(410).end();
+    return;
+  }
+  res.status(200).end();
+}
+
+async function appUserGet(link: string, req: express.Request, res: express.Response): Promise<void> {
+  const inspect = await internalApiPost<AppUserLinkInspectResponse>(APP_USER_INSPECT, { link_token: link });
+  if (!inspect || !inspect.found) {
+    res.status(410).type('html').send(wrapExpiredHtml({ kind: 'app_user', projectId: null, redirectTo: null, appName: 'Eve Horizon' }));
+    return;
+  }
+  console.log(`[wrap.get] mlw=${link.slice(0, 12)}... kind=app_user project=${inspect.project_id} get_count=${inspect.get_count} consumed=${inspect.consumed} expired=${inspect.expired}`);
+  const { appName, branding } = await appNameFor(inspect.project_id);
+  if (inspect.expired || inspect.consumed) {
+    res.status(410).type('html').send(wrapExpiredHtml({ kind: 'app_user', projectId: null, redirectTo: null, appName }));
+    return;
+  }
+  const flow = startSignInFlow(req, res);
+  const csrfNonce = signWrapCsrf(link, flow);
+  setWrapResponseHeaders(res, 'same-origin');
+  res.status(200).type('html').send(renderInterstitialHtml({
+    kind: 'app_user',
+    appName,
+    destinationHost: inspect.destination_host,
+    email: inspect.email,
+    wrapToken: link,
+    csrfNonce,
+    branding,
+    nonce: cspNonce(res),
+  }));
+}
+
+async function appUserPost(link: string, res: express.Response): Promise<void> {
+  const result = await internalApiPost<AppUserLinkConfirmResponse>(APP_USER_CONFIRM, { link_token: link });
+  if (!result) {
+    res.status(502).type('html').send(wrapExpiredHtml({ kind: 'app_user', projectId: null, redirectTo: null, appName: 'Eve Horizon' }));
+    return;
+  }
+  if (result.status !== 'ok') {
+    console.warn(`[wrap.consume_failed] mlw=${link.slice(0, 12)}... kind=app_user reason=${result.status}`);
+    const message = result.status === 'full'
+      ? 'This app is not taking new sign-ups right now. Please try again later.'
+      : undefined;
+    res.status(410).type('html').send(wrapExpiredHtml({ kind: 'app_user', projectId: null, redirectTo: null, appName: 'Eve Horizon', message }));
+    return;
+  }
+  let callback: URL;
+  try {
+    callback = new URL(result.callback_url);
+  } catch {
+    res.status(502).type('text').send('Bad callback');
+    return;
+  }
+  console.log(`[wrap.consume] mlw=${link.slice(0, 12)}... kind=app_user callback_host=${callback.host}`);
+  // The code goes in a form POST body; the page's referrer policy lets the
+  // POST carry this origin, which the app checks.
+  res.setHeader('Referrer-Policy', 'strict-origin');
+  const { appName } = await appNameFor(result.project_id);
+  res.status(200).type('html').send(renderAppUserHandoffHtml({
+    appName,
+    callbackUrl: callback.toString(),
+    code: result.code,
+    nonce: cspNonce(res),
+  }));
+}
+
 export function registerWrapRoutes(app: Express): void {
   app.head('/m/:wrap', async (req, res) => {
     setWrapResponseHeaders(res);
     const wrap = (req.params.wrap as string) || '';
+    if (isAppUserLinkToken(wrap)) {
+      await appUserHead(wrap, res);
+      return;
+    }
     if (!isValidWrapToken(wrap)) {
       res.status(410).end();
       return;
@@ -89,6 +180,10 @@ export function registerWrapRoutes(app: Express): void {
   app.get('/m/:wrap', async (req, res) => {
     setWrapResponseHeaders(res);
     const wrap = (req.params.wrap as string) || '';
+    if (isAppUserLinkToken(wrap)) {
+      await appUserGet(wrap, req, res);
+      return;
+    }
     if (!isValidWrapToken(wrap)) {
       res.status(410).type('html').send(wrapExpiredHtml({ kind: null, projectId: null, redirectTo: null, appName: 'Eve Horizon' }));
       return;
@@ -138,13 +233,15 @@ export function registerWrapRoutes(app: Express): void {
       wrapToken: wrap,
       csrfNonce,
       branding,
+      nonce: cspNonce(res),
     }));
   });
 
   app.post('/m/:wrap', express.urlencoded({ extended: false }), async (req, res) => {
     setWrapResponseHeaders(res);
     const wrap = (req.params.wrap as string) || '';
-    if (!isValidWrapToken(wrap)) {
+    const appUserLink = isAppUserLinkToken(wrap);
+    if (!appUserLink && !isValidWrapToken(wrap)) {
       res.status(410).type('html').send(wrapExpiredHtml({ kind: null, projectId: null, redirectTo: null, appName: 'Eve Horizon' }));
       return;
     }
@@ -161,6 +258,10 @@ export function registerWrapRoutes(app: Express): void {
       // again, which starts a flow here. Nothing is consumed.
       console.warn(`[wrap.consume_failed] mlw=${wrap.slice(0, 12)}... reason=csrf_mismatch`);
       res.redirect(303, `/m/${encodeURIComponent(wrap)}`);
+      return;
+    }
+    if (appUserLink) {
+      await appUserPost(wrap, res);
       return;
     }
     const result = await internalApiPost<WrapConsumeResponse>('/internal/auth/magic-link-wrap/consume', { wrap_token: wrap });

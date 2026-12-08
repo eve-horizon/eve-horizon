@@ -53,7 +53,6 @@ preflight_check() {
     "$HOME/.npm"
     "$HOME/.local"
     "$HOME/.claude"
-    "$HOME/.cc-mirror"
     "$HOME/.code"
     "$HOME/.codex"
   )
@@ -90,17 +89,55 @@ ensure_env_aliases() {
   fi
 }
 
-# The harness variants (mclaude, zai) are built into the image, and a failed
-# build fails the image. Nothing is installed here: this script holds every
-# worker secret, so it never fetches code over the network. A variant missing
-# from the image (a custom image built without cc-mirror) is reported, and
-# that harness is unavailable.
-report_missing_variants() {
-  local name
-  for name in mclaude zai; do
-    # Existence check only (nothing is executed), so the job PATH is fine here.
-    if ! PATH="$SERVICE_JOB_PATH" command -v "$name" >/dev/null 2>&1; then
-      echo "WARNING: $name is not in this image; the $name harness is unavailable" >&2
+# claude, mclaude and zai all run the one Claude Code install (`claude`), built
+# into the image. Nothing is installed here: this script holds every worker
+# secret, so it never fetches code over the network. An image built without
+# it (INSTALL_CLAUDE=false) is reported, and those harnesses are unavailable.
+report_missing_claude() {
+  # Existence check only (nothing is executed), so the job PATH is fine here.
+  if ! PATH="$SERVICE_JOB_PATH" command -v claude >/dev/null 2>&1; then
+    echo "WARNING: claude is not in this image; the claude, mclaude and zai harnesses are unavailable" >&2
+  fi
+}
+
+# Runner pods only: toolchains and app CLIs copied in by init containers. A
+# runner pod runs one job and never restarts (restartPolicy: Never), so these
+# files are read before any job code has run. In the long-lived worker,
+# /opt/eve/toolchains is a job-writable cache and is never sourced here; jobs
+# get toolchain env from ensureToolchains instead.
+#
+# The runner keeps its own loader settings: an env.sh sets paths and homes
+# (PATH, JAVA_HOME, RUSTUP_HOME), never how the runner's processes load code.
+# A library search path, audit library, preload or Node option set there would
+# name the job-writable toolchain directories, so code a job later wrote there
+# could load into the non-dumpable runner. Jobs get each toolchain's full
+# environment from the worker (ensureToolchains), not from this process.
+# An env.sh is sourced inside this function: it must only export, never use
+# `local` or the function's own __eve_* names.
+RUNNER_LOADER_VARS=(LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE)
+source_runner_toolchains() {
+  local __eve_root=$1 __eve_tc __eve_name
+  local -A __eve_kept=()
+  if [ -n "${EVE_TOOLCHAIN_PATHS:-}" ]; then
+    export PATH="${EVE_TOOLCHAIN_PATHS}:${PATH}"
+  fi
+  if [ -n "${EVE_APP_CLI_PATHS:-}" ]; then
+    export PATH="${EVE_APP_CLI_PATHS}:${PATH}"
+  fi
+  for __eve_name in "${RUNNER_LOADER_VARS[@]}"; do
+    if [[ -v $__eve_name ]]; then __eve_kept[$__eve_name]=${!__eve_name}; fi
+  done
+  for __eve_tc in "$__eve_root"/*/; do
+    if [ -f "${__eve_tc}env.sh" ]; then
+      # shellcheck disable=SC1090,SC1091
+      . "${__eve_tc}env.sh"
+    fi
+  done
+  for __eve_name in "${RUNNER_LOADER_VARS[@]}"; do
+    if [[ -v __eve_kept[$__eve_name] ]]; then
+      export "$__eve_name=${__eve_kept[$__eve_name]}"
+    else
+      unset "$__eve_name"
     fi
   done
 }
@@ -117,7 +154,7 @@ fi
 
 preflight_check
 ensure_env_aliases
-report_missing_variants
+report_missing_claude
 write_claude_credentials
 write_codex_credentials
 
@@ -141,24 +178,10 @@ fi
 # Hand over to the service with the original PATH.
 export PATH="$SERVICE_JOB_PATH"
 
-# Runner pods only: toolchains and app CLIs copied in by init containers. A
-# runner pod runs one job and never restarts (restartPolicy: Never), so these
-# files are read before any job code has run. In the long-lived worker,
-# /opt/eve/toolchains is a job-writable cache and is never sourced here; jobs
-# get toolchain env from ensureToolchains instead.
+# Runner pods only: toolchains and app CLIs copied in by init containers
+# (source_runner_toolchains, above).
 if [[ "${EVE_RUNNER_SELF_TERMINATE:-}" == "1" ]]; then
-  if [ -n "${EVE_TOOLCHAIN_PATHS:-}" ]; then
-    export PATH="${EVE_TOOLCHAIN_PATHS}:${PATH}"
-  fi
-  if [ -n "${EVE_APP_CLI_PATHS:-}" ]; then
-    export PATH="${EVE_APP_CLI_PATHS}:${PATH}"
-  fi
-  # Sets JAVA_HOME, RUSTUP_HOME, etc.
-  for tc_dir in /opt/eve/toolchains/*/; do
-    if [ -f "${tc_dir}env.sh" ]; then
-      . "${tc_dir}env.sh"
-    fi
-  done
+  source_runner_toolchains /opt/eve/toolchains
 fi
 
 exec "$@"

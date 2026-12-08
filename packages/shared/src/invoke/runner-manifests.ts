@@ -7,23 +7,40 @@
  * - no platform credential: no database URL, no internal key or its hash, no
  *   forwarded `EVE_WORKER_*` or `EVE_HARNESS_*` settings. The worker resolves
  *   everything the job needs and POSTs it (runner-protocol.ts);
- * - the runner entrypoint (`dist/runner/main.js`), never the worker app;
+ * - the runner entrypoint (`dist/runner/start.js`, which starts the bundled
+ *   runner), never the worker app;
  * - non-root, no privilege escalation, every capability dropped, the runtime
  *   seccomp profile and no service account token;
  * - an org filesystem only when the job asks for one, read-only unless it
  *   writes;
  * - a runner that refuses to start unless its process is non-dumpable, so
- *   job processes (same UID) cannot read its environment.
+ *   job processes (same UID) cannot read its environment. Runner pods get
+ *   that from a preloaded library (`RUNNER_NODUMP_LIBRARY`) rather than the
+ *   image's execute-only binaries, which gVisor cannot load.
  *
  * Pod labels P2-3's egress policies select on are documented in
  * docs/system/job-execution.md ("Runner pod labels").
  */
 
-import { RUNNER_INBOUND_KEY_SHA256_ENV, RUNNER_POOL_KEY_SHA256_ENV, RUNNER_PORT } from './runner-protocol.js';
+import { RUNNER_INBOUND_KEY_SHA256_ENV, RUNNER_POOL_KEY_SHA256_ENV, RUNNER_PORT, RUNNER_SPARE_IDLE_ENV, RUNNER_SPARE_PROJECT_ENV } from './runner-protocol.js';
 import { resolveRunnerPodIsolation, type RunnerPodIsolation } from './runner-pod.js';
 
-/** The runner entrypoint, started through the image's tini + entrypoint script (`exec "$@"`). */
-export const RUNNER_CONTAINER_ARGS = ['/usr/local/libexec/eve-node', '--disable-sigusr1', 'dist/runner/main.js'];
+/*
+ * How a runner pod starts: tini, the image's entrypoint script, then the
+ * runner (`exec "$@"`), all from the image's ordinary, readable binaries.
+ *
+ * The long-lived services start from execute-only copies
+ * (`/usr/local/libexec/eve-tini`, `eve-node`), which the kernel runs
+ * non-dumpable. gVisor, which sandboxes runner pods, cannot load an
+ * execute-only binary, so each of these processes instead loads
+ * `RUNNER_NODUMP_LIBRARY` (LD_PRELOAD), which marks it non-dumpable as it
+ * starts and exits if it cannot. The runner still checks the result and
+ * refuses to start unprotected (EVE_REQUIRE_ENVIRON_PROTECTION). Job
+ * processes never load the library: their environments are allowlists.
+ */
+export const RUNNER_CONTAINER_COMMAND = ['/usr/bin/tini', '--', '/usr/local/bin/eve-worker-entrypoint'];
+export const RUNNER_CONTAINER_ARGS = ['/usr/local/bin/node', '--disable-sigusr1', 'dist/runner/start.js'];
+export const RUNNER_NODUMP_LIBRARY = '/usr/local/lib/eve/eve-nodump.so';
 
 export const RUNNER_UID = 1000;
 
@@ -42,6 +59,8 @@ export interface RunnerPodOptions {
   inboundKeySha256?: string;
   /** SHA-256 of the worker's pool key; warm-pool templates only. */
   poolKeySha256?: string;
+  /** A spare pod: the project it may take a job for, and how long it waits for one. */
+  spare?: { projectId: string; idleSeconds: number };
   /** The job's workspace: a claim (plain pods), or a pod-local emptyDir. */
   workspace: { kind: 'pvc'; claimName: string } | { kind: 'emptyDir'; sizeLimit?: string };
   /** The org filesystem claim; null or omitted mounts none. */
@@ -93,9 +112,14 @@ export function buildRunnerPodSpec(opts: RunnerPodOptions): Record<string, any> 
     { name: 'EVE_TOOLCHAIN_ROOT', value: '/opt/eve/toolchains' },
     { name: 'EVE_TOOLCHAIN_INIT_MOUNTED', value: 'true' },
     { name: 'EVE_REQUIRE_ENVIRON_PROTECTION', value: 'true' },
+    { name: 'LD_PRELOAD', value: RUNNER_NODUMP_LIBRARY },
   ];
   if (opts.inboundKeySha256) env.push({ name: RUNNER_INBOUND_KEY_SHA256_ENV, value: opts.inboundKeySha256 });
   if (opts.poolKeySha256) env.push({ name: RUNNER_POOL_KEY_SHA256_ENV, value: opts.poolKeySha256 });
+  if (opts.spare) {
+    env.push({ name: RUNNER_SPARE_PROJECT_ENV, value: opts.spare.projectId });
+    env.push({ name: RUNNER_SPARE_IDLE_ENV, value: String(opts.spare.idleSeconds) });
+  }
   if (opts.orgFs) env.push({ name: 'EVE_ORG_FS_ROOT', value: '/org' });
   if (toolchains.length > 0) {
     env.push({ name: 'EVE_TOOLCHAIN_PATHS', value: toolchains.map((tc) => `/opt/eve/toolchains/${tc}/bin`).join(':') });
@@ -170,6 +194,7 @@ export function buildRunnerPodSpec(opts: RunnerPodOptions): Record<string, any> 
       name: 'runner',
       image: opts.image,
       imagePullPolicy: policy,
+      command: RUNNER_CONTAINER_COMMAND,
       args: RUNNER_CONTAINER_ARGS,
       env,
       securityContext: {
@@ -179,20 +204,26 @@ export function buildRunnerPodSpec(opts: RunnerPodOptions): Record<string, any> 
         allowPrivilegeEscalation: false,
         capabilities: { drop: ['ALL'] },
       },
+      // The job class's sizing: small requests, so several runners share a
+      // node without a scale-up, and the limits a default job always had.
+      // Every runner works in pod-local volumes on the node's disk, so it
+      // requests some of that too, and the scheduler counts it.
       resources: {
         requests: {
-          cpu: opts.resources?.requests?.cpu ?? process.env.EVE_K8S_RUNNER_CPU_REQUEST ?? '100m',
-          memory: opts.resources?.requests?.memory ?? process.env.EVE_K8S_RUNNER_MEMORY_REQUEST ?? '256Mi',
+          cpu: opts.resources?.requests?.cpu ?? process.env.EVE_K8S_RUNNER_CPU_REQUEST ?? '250m',
+          memory: opts.resources?.requests?.memory ?? process.env.EVE_K8S_RUNNER_MEMORY_REQUEST ?? '1Gi',
+          'ephemeral-storage': process.env.EVE_K8S_RUNNER_EPHEMERAL_STORAGE_REQUEST ?? '1Gi',
         },
         limits: {
           cpu: opts.resources?.limits?.cpu ?? process.env.EVE_K8S_RUNNER_CPU_LIMIT ?? '2000m',
-          memory: opts.resources?.limits?.memory ?? process.env.EVE_K8S_RUNNER_MEMORY_LIMIT ?? '2Gi',
+          memory: opts.resources?.limits?.memory ?? process.env.EVE_K8S_RUNNER_MEMORY_LIMIT ?? '4Gi',
         },
       },
+      // Probed every second from the start: the worker submits as soon as the pod is Ready.
       readinessProbe: {
         httpGet: { path: '/health', port: RUNNER_PORT },
-        initialDelaySeconds: 1,
-        periodSeconds: 2,
+        initialDelaySeconds: 0,
+        periodSeconds: 1,
         failureThreshold: 30,
       },
       ports: [{ name: 'runner', containerPort: RUNNER_PORT }],

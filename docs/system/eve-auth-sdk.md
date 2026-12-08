@@ -53,6 +53,8 @@ Source: `packages/auth/`
 | `verifyEveTokenRemote(token, url?, options?)` | Function | HTTP verification via `/auth/token/verify`; sends `X-Eve-Audience` for an app audience token |
 | `eveAppAudiences(options?)` | Function | The audiences this app accepts: `eve-app:<EVE_PROJECT_ID>:<EVE_ENV_NAME>` and `eve-app:<EVE_PROJECT_ID>` |
 | `eveAudienceHeaders(token)` | Function | `{ 'X-Eve-Audience': aud }` for this app's audience token, `{}` without one; throws for another app's |
+| `eveAppSessions(options?)` | Function | App users: sign-in links, the sign-in callback, sessions in a first-party cookie ([below](#app-users)) |
+| `EveAppSessionError` | Class | A refusal from `eveAppSessions()`, with `status` and, on 429, `retryAfter` |
 
 ### Types
 
@@ -176,7 +178,29 @@ All read from `process.env` automatically:
 | `EVE_ORG_ID` | Org membership check | Platform deployer |
 | `EVE_SSO_URL` | `eveAuthConfig()` response | Platform deployer |
 | `EVE_PUBLIC_API_URL` | `eveAuthConfig()` response | Platform deployer |
-| `EVE_PROJECT_ID` | App access lookup, SSO project context, auth config response | Platform deployer |
+| `EVE_PROJECT_ID` | App access lookup, SSO project context, auth config response, app users | Platform deployer |
+| `EVE_ENV_NAME` | App audiences, app users | Platform deployer |
+| `EVE_SERVICE_TOKEN` | App users | Platform deployer (permissions from the service's `x-eve.permissions`) |
+
+### App Users
+
+`eveAppSessions()` serves people who sign up to one environment of the app by
+email link and belong to no org ([guide](./app-sso-integration.md#app-users-no-org)).
+It is framework-neutral: it takes plain values, returns `Set-Cookie` header
+strings and calls Eve with `fetch` and the service's `EVE_SERVICE_TOKEN`
+(which needs `app_users:write`). It also reads `EVE_API_URL`, `EVE_SSO_URL`,
+`EVE_PROJECT_ID` and `EVE_ENV_NAME`; each can be passed as an option instead.
+
+| Method | Returns | Notes |
+|---|---|---|
+| `link({ email, origin, create?, state? })` | `{ link, expiresAt, known, appUserId }` | `origin` is one of the environment's own; `create: false` throws 404 for an unknown address |
+| `callback({ method, origin, body })` | `{ setCookie, user, state, expiresAt }` | 405 unless POST, 403 unless `origin` is the SSO's, 400 without `eve_code`, 401 for a used or expired code. Answer with 303 and `Referrer-Policy: no-referrer` |
+| `current(cookieHeader)` | `{ user, expiresAt, setCookie }` or `null` | `null` when there is no session or app users are off; throws when Eve fails, so an outage never reads as signed out. `setCookie` carries the renewed lifetime |
+| `end(cookieHeader)` | `{ setCookie }` | Ends the session and clears the cookie. Check the request's `Origin` first |
+| `cookieName` | string | `__Host-eve_app_session`; `eve_app_session` without `Secure` against an http SSO (a local cluster) |
+
+`user` is `{ kind: 'app_user', id, email }`. Errors are `EveAppSessionError`
+with the HTTP `status` to answer.
 
 ## Package: `@eve-horizon/auth-react`
 
@@ -543,6 +567,7 @@ packages/
     src/
       index.ts                    ← Agent auth + re-exports user auth
       user.ts                     ← eveUserAuth, eveAuthGuard, eveAuthConfig
+      app-sessions.ts             ← eveAppSessions (app users)
   auth-react/                     ← @eve-horizon/auth-react
     src/
       index.ts                    ← Public exports

@@ -46,6 +46,7 @@ import { PlatformNotifyModule } from './platform-notify/platform-notify.module.j
 import { TracesModule } from './traces/traces.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { AppLinksModule } from './app-links/app-links.module.js';
+import { AppUsersModule } from './app-users/app-users.module.js';
 
 @Module({
   imports: [
@@ -96,6 +97,7 @@ import { AppLinksModule } from './app-links/app-links.module.js';
     TracesModule,
     NotificationsModule,
     AppLinksModule,
+    AppUsersModule,
   ],
 })
 export class AppModule {}

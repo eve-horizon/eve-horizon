@@ -18,6 +18,18 @@ export type { EveUser, EveUserRequest, EveAppAccess, EveAppAccessOrg } from './u
 export { eveAuth, eveAppAuth, eveIdentityGuard } from './unified.js';
 export type { EveIdentity, EveIdentityRequest } from './unified.js';
 
+// App users: email-link sign-in for people outside any org, sessions kept by Eve
+export { eveAppSessions, EveAppSessionError } from './app-sessions.js';
+export type {
+  EveAppUser,
+  EveAppSession,
+  EveAppSessionsOptions,
+  EveAppLink,
+  EveAppLinkRequest,
+  EveAppCallbackRequest,
+  EveAppCallbackResult,
+} from './app-sessions.js';
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------

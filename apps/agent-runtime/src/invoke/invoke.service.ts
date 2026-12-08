@@ -128,6 +128,7 @@ import {
   createJobUserHome,
   selectClaudeAuth,
   scrubClaudeAuthEnv,
+  pinClaudeCodeRouting,
   prepareClaudeRuntimeConfig,
   materializeClaudeCredentials,
   redactAuthDecision,
@@ -1098,11 +1099,18 @@ export class InvokeService implements OnModuleInit {
           reason: 'auth_probe',
         });
       } else {
-        await timePhase('skills_materialize', () => materializeWorkspaceSkills(repoPath, {
+        const skillsStartedAt = Date.now();
+        const skills = await timePhase('skills_materialize', () => materializeWorkspaceSkills(repoPath, {
           skillMode: typeof effectiveInvocation.data?.skill_mode === 'string'
             ? effectiveInvocation.data.skill_mode
             : 'runtime',
         }));
+        const skillsMs = Date.now() - skillsStartedAt;
+        await this.logLifecycleEvent(effectiveInvocation.attemptId, 'workspace', 'log', {
+          kind: 'skills_materialized',
+          message: `Materialized ${skills.materialized.length} runtime skill(s) in ${skillsMs} ms`,
+          count: skills.materialized.length,
+        }, { duration_ms: skillsMs, success: true });
       }
 
       await timePhase('hooks', () => runAcquireHooks(repoPath, env, secretsFilePath, !hadRepoPath, lifecycleLogger, invocationWithOptions.attemptId));
@@ -1625,6 +1633,14 @@ export class InvokeService implements OnModuleInit {
         };
       },
       resolveCodeAuth: (options) => this.resolveCodeAuth(invocationWithOptions, harnessName, resolvedSecrets, { ...options, jobUserHome, repoPath }),
+      prepareClaudeConfigDir: async (options) => (await prepareClaudeRuntimeConfig(
+        repoPath,
+        options.configDir,
+        jobUserHome,
+        invocationWithOptions.attemptId,
+        options.harness,
+        options.variant ?? invocationWithOptions.variant,
+      )).configDir,
     };
 
     // baseEnv is a read context for adapter resolution.
@@ -1743,6 +1759,11 @@ export class InvokeService implements OnModuleInit {
         }),
     });
     Object.assign(adapterEnv, envOverrideResult.env);
+    if (harnessName === 'zai') {
+      // Claude Code pointed at Z.ai: only the adapter routes it. Names only.
+      const removed = pinClaudeCodeRouting(adapterEnv, harnessOptionsResolved.env ?? {});
+      if (removed.length > 0) console.log(`[zai] ${invocationWithOptions.attemptId}: removed Claude Code routing env (only the zai adapter routes zai): ${removed.join(', ')}`);
+    }
     if (isClaudeHarness) {
       const { scrubbedKeys } = scrubClaudeAuthEnv(adapterEnv, claudeAuthDecision);
       await this.logClaudeAuthSelected(
@@ -2169,6 +2190,15 @@ export class InvokeService implements OnModuleInit {
   private resolveHarnessBinary(): { binary: string; prefixArgs: string[] } {
     if (process.env.EVE_AGENT_CLI_PATH) {
       return { binary: process.env.EVE_AGENT_CLI_PATH, prefixArgs: [] };
+    }
+
+    // The CLI child gets an allowlisted env, where the bin script cannot see
+    // EVE_AGENT_CLI_UNBUNDLED (set by `pnpm dev`): start the module graph here.
+    if (process.env.EVE_AGENT_CLI_UNBUNDLED === '1') {
+      const moduleGraph = path.resolve(process.cwd(), '..', '..', 'packages', 'eve-agent-cli', 'dist', 'index.js');
+      if (fsSync.existsSync(moduleGraph)) {
+        return { binary: process.execPath, prefixArgs: [moduleGraph] };
+      }
     }
 
     const bundledCli = '/app/packages/eve-agent-cli/bin/eve-agent-cli.js';

@@ -25,7 +25,8 @@ const MEMBER_PERMISSIONS: readonly Permission[] = [
   'jobs:harness_override',
   'threads:read',     'threads:write',
   'projects:read',    'projects:create',
-  'orgs:read',        'orgs:create',
+  // Not 'orgs:create': only a system admin creates an org.
+  'orgs:read',
   'orgs:members:read',
   'envs:read',
   'envdb:read',
@@ -62,6 +63,7 @@ const ADMIN_EXTRA: readonly Permission[] = [
   'agents:admin',
   'threads:admin',
   'cloud_fs:write',  'cloud_fs:admin',
+  'app_users:read',  'app_users:write',
   'system:read',
 ];
 

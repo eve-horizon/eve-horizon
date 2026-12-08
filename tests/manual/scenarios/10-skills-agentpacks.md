@@ -2,7 +2,7 @@
 
 **Time:** ~3-4 minutes
 **Parallel Safe:** Yes
-**LLM Required:** Yes (Step 5 — job with on-clone hook)
+**LLM Required:** Yes (Step 5 — job with runtime-materialized pack skills)
 
 Verifies the skills.sh migration (Phase 1) and AgentPacks pipeline (Phase 2) end-to-end.
 
@@ -16,7 +16,7 @@ Verifies the skills.sh migration (Phase 1) and AgentPacks pipeline (Phase 2) end
 | Overlay merge | Project overlay overrides pack defaults | Effective config (Step 2) |
 | Packs status | Reads lockfile, detects drift | CLI (Step 3) |
 | Migrate CLI | Generates pack config from skills.txt | CLI (Step 4) |
-| On-clone hook | Pack skills installed in agent workspace | Job execution (Step 5) |
+| Runtime skills | Pack skills materialized before the on-clone hook | Job execution (Step 5) |
 
 ## Prerequisites
 
@@ -67,15 +67,15 @@ This tests the full resolution pipeline against the fullstack-example's packs: t
 ls $FULLSTACK_DIR/packs/notes-ops/eve/pack.yaml
 # Expected: file exists
 
-# Verify skills.txt is removed (clean break)
-test ! -f $FULLSTACK_DIR/skills.txt && echo "PASS: skills.txt removed" || echo "FAIL: skills.txt still exists"
+# skills.txt holds developer skills only (jobs do not get them)
+grep -v '^#' $FULLSTACK_DIR/skills.txt
 
 # Verify manifest declares packs
 grep -A3 'packs:' $FULLSTACK_DIR/.eve/manifest.yaml
-# Expected: shows "- source: ./packs/notes-ops" and "- source: ../eve-software-factory"
+# Expected: shows "- source: ./packs/notes-ops" and "- source: eve-horizon/eve-software-factory" with a ref
 ```
 
-Run `eve agents sync` with `--local` against the fullstack-example:
+Run `eve project sync` (formerly `eve agents sync`) with `--local` against the fullstack-example:
 
 ```bash
 # Create or reuse the test project pointing at fullstack-example
@@ -89,8 +89,8 @@ eve project ensure \
   --json
 export PROJECT_ID=<id_from_output>
 
-# Run agents sync with local resolution
-node packages/cli/bin/eve.js agents sync \
+# Run project sync with local resolution
+node packages/cli/bin/eve.js project sync \
   --project $PROJECT_ID \
   --local \
   --repo-dir $FULLSTACK_DIR \
@@ -112,7 +112,7 @@ cat $FULLSTACK_DIR/.eve/packs.lock.yaml
 
 **Expected lockfile contents:**
 - `project_slug: fstack`
-- `packs` array with two entries: `id: notes-ops`, `source: ./packs/notes-ops` and `id: software-factory`, `source: ../eve-software-factory`
+- `packs` array with two entries: `id: notes-ops`, `source: ./packs/notes-ops` and `id: software-factory`, `source: eve-horizon/eve-software-factory` with its 40-char `ref`
 - `effective.agents_count: 8` (project: mission_control + reviewer; notes-ops: notes_assistant + db_ops; software-factory: 4 agents)
 - `effective.teams_count: 3` (project + notes-ops + software-factory teams)
 - `effective.routes_count: 3` (route_default + route_notes + software-factory route)
@@ -166,11 +166,12 @@ node packages/cli/bin/eve.js migrate skills-to-packs
 - YAML fragment with `x-eve.packs` array
 - Each entry has a `source` field matching lines from `skills.txt`
 - Glob patterns skipped with `[skip]` message
-- Footer suggests: `Run: eve agents sync` and `Delete skills.txt`
+- Footer says to keep only real packs (skills under `skills/<name>/`, a ref for remote ones), run `eve project sync`, vendor remote packs, and keep `skills.txt` for developers
 
 ### 5. Job Execution with Pack Skills (requires LLM)
 
-This verifies the on-clone hook installs skills from the pack (not skills.txt).
+This verifies Eve materializes the pack skills before the on-clone hook runs,
+and that the hook installs nothing.
 
 ```bash
 eve job create \
@@ -186,22 +187,26 @@ eve job logs $JOB_ID
 
 **Expected:**
 - Job completes successfully
-- On-clone hook runs (`[on-clone] Installing skills from AgentPacks...`)
-- The `notes-api-reference` skill should be installed (from the pack's `skills/` directory)
+- A `skills_materialized` lifecycle event reports the skill count (5) and a
+  duration well under a second
+- On-clone hook runs (`[on-clone] Skills already materialized by runtime`) and
+  installs nothing
+- The `notes-api-reference` skill and the four `factory-*` skills are in
+  `.agents/skills/`; no eve-skillpacks (`skills.txt`) skills
 - No errors about missing `skills.txt`
 
 ## Success Criteria
 
 - [ ] `skills` CLI is present at `/usr/local/bin/skills` in the worker pod
 - [ ] `openskills` is NOT present in the worker pod
-- [ ] `skills.txt` removed from fullstack-example (clean break)
-- [ ] `eve agents sync --local` resolves the inline pack without error
+- [ ] fullstack-example's `skills.txt` lists only developer skills, which jobs do not get
+- [ ] `eve project sync --local` resolves the inline pack without error
 - [ ] Lockfile written with correct agent/team/route counts
 - [ ] Pack agent slugs are prefixed with project slug
 - [ ] Project overlay merges on top of pack defaults (harness_profile override)
 - [ ] `eve packs status` shows resolved pack and no drift
 - [ ] `eve migrate skills-to-packs` generates valid YAML from eve-horizon's skills.txt
-- [ ] Job execution with on-clone hook installs pack skills (no skills.txt needed)
+- [ ] Job execution has the pack skills before the on-clone hook, which installs none
 
 ## Debugging
 
@@ -226,7 +231,7 @@ If sync fails with "collision" error, check that no agent ID in the pack matches
 ls -la $FULLSTACK_DIR/.eve/
 
 # Run with verbose output
-node packages/cli/bin/eve.js agents sync \
+node packages/cli/bin/eve.js project sync \
   --project $PROJECT_ID \
   --local \
   --repo-dir $FULLSTACK_DIR \

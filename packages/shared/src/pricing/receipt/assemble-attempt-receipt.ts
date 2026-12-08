@@ -1,5 +1,5 @@
 import type { RateCardV1 } from '../types.js';
-import type { ExecutionReceiptAuth, ExecutionReceiptV2 } from './receipt-v2.js';
+import type { ExecutionReceiptAuth, ExecutionReceiptStartup, ExecutionReceiptV2 } from './receipt-v2.js';
 import { calculateBilledCost, estimateComputeCostUsd, getTokenRate } from '../cost-calculator.js';
 import type { LlmUsageByModel, ComputeUsage } from '../cost-calculator.js';
 import { inferProviderName } from '../../providers/registry.js';
@@ -373,6 +373,7 @@ export function assembleAttemptReceiptV2(input: AssembleAttemptReceiptV2Input): 
       wall_ms: wallMs,
       billable_ms: billableMs,
     },
+    startup: receiptStartup(attempt.runtime_meta, claimedAt),
     phases: {
       queue_wait_ms: queueWaitMs,
       orchestrator_ms: orchestratorMs,
@@ -429,5 +430,43 @@ export function assembleAttemptReceiptV2(input: AssembleAttemptReceiptV2Input): 
       billed_total: receipt.billed_cost.total.amount,
       billed_currency: receipt.billed_cost.total.currency,
     },
+  };
+}
+
+/** The runner pod start-up split of `orchestrator_ms`, from `runtime_meta.pod_timing`. */
+export function receiptStartup(
+  runtimeMeta: Record<string, unknown> | null | undefined,
+  claimedAt: Date,
+): ExecutionReceiptStartup | null {
+  const timing = runtimeMeta?.pod_timing as {
+    backend?: unknown; runner_class?: unknown; warm?: unknown; node?: unknown;
+    at?: Record<string, unknown>; ms?: Record<string, unknown>;
+  } | undefined;
+  if (!timing || typeof timing !== 'object' || (timing.backend !== 'pod' && timing.backend !== 'sandbox')) return null;
+  const ms = (key: string): number | null => {
+    const value = timing.ms?.[key];
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  };
+  const dispatch = typeof timing.at?.dispatch === 'string' ? Date.parse(timing.at.dispatch) : NaN;
+  const received = typeof timing.at?.received === 'string' ? Date.parse(timing.at.received) : NaN;
+  return {
+    backend: timing.backend,
+    runner_class: typeof timing.runner_class === 'string' ? timing.runner_class : 'job',
+    warm: typeof timing.warm === 'boolean' ? timing.warm : null,
+    node: typeof timing.node === 'string' ? timing.node : null,
+    prepare_ms: Number.isFinite(dispatch) ? Math.max(0, dispatch - claimedAt.getTime()) : null,
+    handoff_ms: Number.isFinite(received) ? Math.max(0, received - claimedAt.getTime()) : null,
+    egress_ms: ms('egress'),
+    fallback_ms: ms('fallback'),
+    create_ms: ms('create'),
+    ready_ms: ms('ready'),
+    schedule_ms: ms('schedule'),
+    volume_ms: ms('volume'),
+    init_ms: ms('init'),
+    pull_ms: ms('pull'),
+    start_ms: ms('start'),
+    boot_ms: ms('boot'),
+    health_ms: ms('health'),
+    submit_ms: ms('submit'),
   };
 }

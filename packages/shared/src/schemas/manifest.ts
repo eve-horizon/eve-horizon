@@ -768,6 +768,36 @@ export const RedirectOriginSchema = z
     return parsed.origin;
   });
 
+/**
+ * App users: people who sign in to one environment of the project's app by
+ * an email link the app's own service mints, with no org membership. See
+ * docs/plans/app-users-plan.md.
+ */
+export const AppUsersConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  /**
+   * The path on the app's own host that receives the one-time code (a form
+   * POST from the SSO). Required when enabled. The host is one of the
+   * environment's own, chosen when the link is minted.
+   */
+  callback_path: z.string()
+    .max(512)
+    .regex(/^\/(?!\/)[A-Za-z0-9\-._~!$&'()*+,;=:@%/]*$/, 'callback_path must be a plain absolute path, such as /auth/eve/callback')
+    .optional(),
+  /** Ceiling on app users in each environment. */
+  max: z.number().int().positive().max(1_000_000).optional(),
+  /** How long a sign-in link lasts. */
+  link_ttl_minutes: z.number().int().min(5).max(1440).default(60),
+  /** How long a session lasts without use (sliding). */
+  session_days: z.number().int().min(1).max(90).default(30),
+}).strict().superRefine((value, ctx) => {
+  if (value.enabled && !value.callback_path) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['callback_path'], message: 'callback_path is required when app_users is enabled' });
+  }
+});
+
+export type AppUsersConfig = z.infer<typeof AppUsersConfigSchema>;
+
 export const ProjectAuthConfigSchema = z.object({
   login_method: z.enum([
     'password_or_magic_link',
@@ -777,6 +807,8 @@ export const ProjectAuthConfigSchema = z.object({
   self_signup: z.boolean().default(false),
   invite_requires_password: z.boolean().default(true),
   org_access: AppOrgAccessConfigSchema,
+  /** Absent unless the manifest sets it, so existing projects' stored config is unchanged. */
+  app_users: AppUsersConfigSchema.optional(),
   /**
    * Explicit allowlist of redirect target origins for post-auth navigation.
    * The SSO broker consults this list (plus auto-derived custom domains) when

@@ -28,8 +28,16 @@ orchestrator ── POST /invoke ──▶ worker (outer)
 ## The runner entrypoint
 
 The runner image is the worker image; the pod starts
-`/usr/local/libexec/eve-node --disable-sigusr1 dist/runner/main.js` through
-the image's `tini` and entrypoint script. `RunnerModule`
+`/usr/local/bin/node --disable-sigusr1 dist/runner/main.js` through
+`/usr/bin/tini` and the image's entrypoint script, with
+`LD_PRELOAD=/usr/local/lib/eve/eve-nodump.so`. The long-lived worker starts
+from execute-only copies of node and tini, which the kernel runs
+non-dumpable; gVisor cannot load an execute-only binary, so runner pods start
+the readable binaries and the preloaded library marks each of the three
+processes non-dumpable as it starts (`docker/worker/eve-nodump.c`), exiting
+if it cannot. The runner checks the result before it takes a job
+(`EVE_REQUIRE_ENVIRON_PROTECTION=true`). Job processes never load the
+library: their environments are allowlists. `RunnerModule`
 (`apps/worker/src/runner/`) loads no database module and none of the
 deployer, builder, reaper or pipeline modules. It serves two routes:
 
@@ -143,11 +151,80 @@ whatever happens; a cancelled job's pod with a 5 s grace period.
 | `EVE_K8S_RUNNER_POLL_MS` | `2000` | Result and pod poll interval. |
 | `EVE_K8S_POLL_TIMEOUT_MS` | `1800000` | How long to wait for a result. |
 | `EVE_K8S_RUNNER_RESULT_GRACE_MS` | `30000` | How long a pod may run on after its result. |
-| `EVE_K8S_POD_READY_TIMEOUT` | `60s` | How long a pod may take to become Ready. |
+| `EVE_K8S_POD_READY_TIMEOUT` | `4m` | How long a pod may take to become Ready, held 30 s under the orchestrator's init watchdog (`EVE_ORCH_ATTEMPT_INIT_TIMEOUT_SECONDS`, 300 s), so a pod that never becomes ready fails with its own reason. |
+| `EVE_K8S_POD_POLL_MS` | `250` | How often the worker reads a starting plain pod. |
+| `EVE_SANDBOX_CLAIM_POLL_MS` | `100` | How often the worker reads a claim until it is Ready. |
+| `EVE_K8S_REQUEST_TIMEOUT` | `10s` | Each Kubernetes API call's deadline on the start path. |
+| `EVE_K8S_RUNNER_HEALTH_TIMEOUT_MS` | `2000` | Each `/health` try's deadline before the submit (tries `EVE_K8S_RUNNER_RETRY_DELAY_MS`, default 250, apart). |
 | `EVE_API_APP_URL` | `http://eve-api.eve.svc.cluster.local:4701` | The API URL a runner reports to (as apps do): the API's public port, by a name that resolves from the runner namespace. Never the worker's own `EVE_API_URL`; a single-label host is qualified with the platform namespace. |
 | `EVE_RUNNER_NAMESPACE` | `eve-runners` | Where runner pods, templates and claims live. When it does not exist, dispatch fails with "The runner namespace … does not exist" and the k8s/base files to apply. |
-| `EVE_SANDBOX_CLAIM_TIMEOUT` | `10s` | How long a claim may take to be Ready before the plain-pod fallback. |
+| `EVE_SANDBOX_CLAIM_TIMEOUT` | `10s` | How long the controller may take to take a claim up (assign a sandbox, or be Ready) before the plain-pod fallback. A claim with a cold sandbox still starting has until `EVE_K8S_POD_READY_TIMEOUT` and then fails with its pod's reason, with no fallback. |
+| `EVE_SANDBOX_CLAIM_HEALTH_TIMEOUT_MS` | `5000` | How long a claimed pod has to answer `/health` before the claim is dropped for a fresh pod (a pod on a node being reclaimed stays Ready to the API but drops traffic). |
 | `EVE_RUNNER_PODS_ONLY` | unset | `true`: every project's job code in runner pods. |
+
+## Start-up: where the time goes
+
+Every attempt run in a runner pod records its start-up in
+`runtime_meta.pod_timing` once the runner has accepted the job (after
+`execution_started_at` is set, so recording costs the job nothing), and the
+receipt carries it as `startup`, a split of `orchestrator_ms`
+(`eve job diagnose` prints it):
+
+| Phase | From → to | Source |
+|---|---|---|
+| `prepare_ms` | claimed → the worker begins dispatch | worker clock vs the claim |
+| `handoff_ms` | claimed → the worker receives the job (the orchestrator's part of `prepare_ms`; `pod_timing.ms.worker` is the rest) | worker clock vs the claim |
+| `egress_ms` | dispatch → create sent (runner egress policies, backend choice), less any claim given up | worker clock |
+| `fallback_ms` | a SandboxClaim given up for a plain pod (not taken up in time, failed, or its pod not answering) | worker clock |
+| `create_ms` | create sent → accepted | worker clock |
+| `ready_ms` | create sent → pod (or claim) seen Ready | worker clock |
+| `schedule_ms`, `volume_ms`, `init_ms`, `start_ms`, `boot_ms` | pod created → scheduled → sandbox ready → init done → runner started → Ready | the pod's condition times (whole seconds) |
+| `pull_ms` | the runner image pull (0 when already on the node) | the pod's `Pulled` event (needs `list` on events) |
+| `health_ms`, `submit_ms` | Ready → `/health` → submit accepted | worker clock |
+
+`pod_timing` also names the backend (`pod` or `sandbox`), the runner class,
+whether a claim was a warm hit, the node, the pod's requests and any
+fallback. A warm claim has no pod phases of its own: its pod started before
+the job.
+
+While a plain pod is not ready, the worker records each new reason in
+`runtime_meta.pod_wait` (and a `runner_pod_waiting` log): not scheduled (with
+the scheduler's message, such as `Insufficient cpu`), pulling, a waiting
+container's reason, the sandbox being set up. It fails the attempt at once,
+with that reason (`runner_pod_not_ready: ... cannot start`), when the pod
+cannot start: a bad image name, an image the registry does not have or
+refuses, a config error, a failed init container, a runner that exited.
+Otherwise it waits until `EVE_K8S_POD_READY_TIMEOUT` and fails with the last
+reason. If the worker itself is lost, the orchestrator's init watchdog adds
+the last `pod_wait` reason to its `attempt_init_timeout` error.
+
+The worker talks to the Kubernetes API directly for every step on this path
+(`apps/worker/src/invoke/runner-kube.ts`): a `kubectl` process costs a few
+hundred milliseconds a call, and a start makes four to six. CRD discovery, a
+class's pool size and the runner namespace are cached and refreshed in the
+background, so no job waits on them after the worker's first. To measure an
+instance, use the start-latency bench ([job-start-latency.md](job-start-latency.md)).
+
+### Warm capacity
+
+A job starts in well under two seconds only when a warm pod of its class is
+free, and in seconds when a runner node has room and the image; a job that
+needs a new node waits for it (a minute or more on most clouds). So an
+instance that wants fast starts sets:
+
+- `runner.warm_pool.job` (and `.chat`) to the number of jobs that commonly
+  start together, then `eve system security reconcile`;
+- a runner node pool with a minimum of one node, sized to hold the warm pods
+  plus the jobs that commonly run at once at the job class's requests
+  (250m CPU, 1Gi memory and 1Gi of node disk each), and a maximum for bursts. Warm pods keep that node
+  in use, so it does not scale down while they exist;
+- the orchestrator's `ORCH_CONCURRENCY` at least the number of jobs that
+  should run at once.
+
+Warm pods pull the runner image when they start, so a node with a warm pod
+already holds it when a job lands there; after a release the pools replace
+their pods (update strategy `Recreate`) and pull the new image before jobs
+need it.
 
 ## The pod
 
@@ -188,10 +265,13 @@ isolate one org's files from another's.
 
 ### The egress self-check
 
-Before it uses the job token, the runner opens TCP connections to the
-metadata server (`169.254.169.254:80`) and the Kubernetes API
-(`KUBERNETES_SERVICE_HOST:443`) and reports the result in
-`runtime_meta.self_check`. The worker sets the mode in the submit:
+As a job arrives, the runner opens TCP connections to the metadata server
+(`169.254.169.254:80`) and the Kubernetes API (`KUBERNETES_SERVICE_HOST:443`)
+and reports the result in `runtime_meta.self_check`. A blocked connection is
+usually dropped, so each probe waits out its 1.5 s timeout; the check runs
+while the runner fetches the job's secrets and checks out its workspace, and
+nothing the project controls (workspace hooks, the harness) starts until it
+is recorded. The worker sets the mode in the submit:
 
 | Mode | When | A connection that opens |
 |---|---|---|
@@ -204,6 +284,18 @@ before job code starts. The API takes it once per attempt, so job code, which
 holds the same token, cannot fill the slot with a report of its own. When the
 write fails (an API error, or a report already there), the job does not run:
 "The runner could not record its self-check" (`error_code: self_check_not_recorded`).
+A refusal, or a report that could not be recorded, is the job's result even
+if preparation failed first.
+
+Jobs in `enforce` mode, and jobs of a project whose runner egress is strict
+(`egress.default_deny` or `egress.allow_hosts`), never take a warm pod: their
+project's runner policies select pods by the `eve.horizon/project-id` label,
+which a warm pod gets only when claimed, and some network layers (GKE
+Dataplane V2, for one) take tens of seconds to apply a new label to a running
+pod. Until then the pod cannot reach the API. Their pods are created with the
+label instead (see the backends below). On such a cluster a claimed warm pod
+of any profile also waits that long for its project's egress beyond DNS and
+the API, so keep `runner.warm_pool.*` at 0 there.
 
 ### Rules a runner applies itself
 
@@ -229,11 +321,19 @@ Runner pods live in their own namespace, `EVE_RUNNER_NAMESPACE` (base:
   `additionalPodMetadata`, no env, and `lifecycle.shutdownTime` (the job's
   timeout plus 15 min) with `shutdownPolicy: Delete`, a safety net if the
   worker dies mid-job. The worker deletes the claim when the job ends.
-- **Plain pod**: otherwise, or when a claim is not Ready within
-  `EVE_SANDBOX_CLAIM_TIMEOUT` (default `10s`) or fails (`InvalidMetadata`,
-  `WarmPoolNotFound` and the like), the worker deletes the claim and creates
-  the identical pod directly: same builder, runtime class, security context
-  and labels. A controller outage costs latency, never the job. A job with
+- **Plain pod**: otherwise, or when the controller does not take a claim up
+  within `EVE_SANDBOX_CLAIM_TIMEOUT` (default `10s`), the claim fails
+  (`InvalidMetadata`, `WarmPoolNotFound` and the like), or the claimed pod
+  does not answer `/health` within `EVE_SANDBOX_CLAIM_HEALTH_TIMEOUT_MS`, the
+  worker deletes the claim and creates the identical pod directly: same
+  builder, runtime class, security context and labels. A controller outage
+  costs latency, never the job. A claim the controller has taken up with a
+  cold sandbox (the pool had no free pod) is followed like a plain pod: its
+  wait reasons are recorded, and if it is not ready by
+  `EVE_K8S_POD_READY_TIMEOUT` the attempt fails with its pod's reason rather
+  than boot a second pod beside it. Claims and plain runner pods carry
+  `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; warm pods are
+  evictable (agent-sandbox's own mark), so an idle burst node can go. A job with
   init containers (toolchains, app CLIs) or its own resource class always
   gets a plain pod, since a claim cannot vary the pod. `EVE_SANDBOX_BACKEND=off`
   turns the claim backend off.
@@ -242,9 +342,19 @@ Runner pods live in their own namespace, `EVE_RUNNER_NAMESPACE` (base:
 
 | Class | Who | Template | Workspace | Warm pool |
 |---|---|---|---|---|
-| `chat` | jobs labelled `chat` | `eve-runner-chat` (100m/512Mi, limits 1 CPU/2Gi) | `emptyDir` | `runner.warm_pool.chat` |
-| `job` | everything else | `eve-runner-job` (`EVE_K8S_RUNNER_*` defaults) | `emptyDir` | `runner.warm_pool.job` |
-| `heavy` | a resource class with Kubernetes sizing (job hints or manifest defaults), toolchains or app CLIs | `eve-runner-heavy` (500m/2Gi, limits 4 CPU/8Gi) | a claim of `EVE_K8S_WORKSPACE_SIZE` (default 20Gi; `volumeClaimTemplates`) | always 0 (cold) |
+| `chat` | jobs labelled `chat` | `eve-runner-chat` (100m/512Mi, limits 1 CPU/2Gi) | `emptyDir` (10Gi) | `runner.warm_pool.chat` |
+| `job` | everything else | `eve-runner-job` (`EVE_K8S_RUNNER_*`: 250m/1Gi, limits 2 CPU/4Gi) | `emptyDir` (10Gi) | `runner.warm_pool.job` |
+| `heavy` | a resource class the job's hints or the manifest's defaults name, when it has Kubernetes sizing; toolchains; app CLIs | `eve-runner-heavy` (500m/2Gi, limits 4 CPU/8Gi; a named class's own sizing for a plain pod) | `emptyDir` capped at `EVE_K8S_WORKSPACE_SIZE` (default 20Gi), or with `EVE_K8S_RUNNER_WORKSPACE=pvc` a claim of that size per attempt | always 0 (cold) |
+
+The instance's fallback resource class (`job.c1`) prices a job that names no
+class; it does not size its pod or make it heavy (an instance that tuned the
+fallback class's `k8s` sizing should set `EVE_K8S_RUNNER_*` instead). Every
+runner pod also requests `EVE_K8S_RUNNER_EPHEMERAL_STORAGE_REQUEST` (default
+1Gi) of node disk, since its workspace and volumes live there. Small requests let several
+runners share a node, so a second or third job does not wait for a scale-up;
+the limits are the ones a default job always had. No class waits on a disk:
+an `emptyDir` lives on the node, where a claim must be provisioned and
+attached first (seconds to minutes, queued per node).
 
 `hints.runner_class` may name a lighter class than the job's (chat, job,
 heavy, lightest first), never a heavier one. A class whose warm pool is
@@ -264,6 +374,61 @@ effect). Without the CRDs it does nothing. Templates set
 | `runner.runtime_class` | `gvisor` sets `runtimeClassName: gvisor`, the node selector `sandbox.gke.io/runtime: gvisor` and its `NoSchedule` toleration on every template and plain runner pod; another value sets the class name only; unset, none. |
 | `runner.runtime_class_opt_out` | Classes (comma separated) that run without the runtime class. |
 | `runner.warm_pool.chat`, `runner.warm_pool.job` | Warm pool sizes (default 0, at most 50). |
+| `runner.spares.chat`, `runner.spares.job` | Spares kept per active project (default 0 = off, at most 4). See Spares. |
+| `runner.spares.idle_seconds` | How long a spare waits for a job before it exits (default 900; 120 to 3600). |
+| `runner.spares.max_total` | Spares on the instance at most (default 4). |
+
+### Spares
+
+A warm pool cannot serve a project whose runner policies select pods by
+project label under strict (see the egress self-check): its pods would get
+the label only when claimed. A **spare** gives such a project a pre-started
+pod anyway. It is the plain pod a job of that project and class would get,
+created ahead with the project's labels (`eve.horizon/project-id`,
+`eve.horizon/spare: "true"`) and no job: no attempt label, no per-job env,
+no secrets. Nothing has run in it, and its labels never change.
+
+- **Takeover.** For a job of project P and class C (not heavy, no toolchains,
+  app CLIs or named resources; the worker needs a pool key), the worker lists
+  Running, Ready spares of (P, C) not yet taken, of its own build
+  (`eve.horizon/spare-build`: a hash of the runner image, the pool key and the
+  runtime class, so after an upgrade no job runs on an old image) and more
+  than a minute from their idle exit, newest first, and takes one by setting annotations
+  (`eve.horizon/taken-by`, `eve.attempt_id`, `eve.job_id`, safe-to-evict
+  false) in a patch that carries the pod's `resourceVersion`: of two workers
+  reaching for one spare, one wins and the other tries the next. It reads
+  the pod again (same UID, IP, Ready) and checks `/health` within
+  `EVE_SPARE_HEALTH_TIMEOUT_MS` (default 2 s). A spare that fails either, or
+  whose submit then fails (it ended, or refused the key), is deleted first and
+  the job gets a fresh pod.
+- **Submit key.** A spare's inbound key is
+  `HMAC-SHA256(pool key, "spare:" + pod name)`; the pod carries only its
+  hash, so any worker replica can submit to it and a leaked key opens that
+  pod only.
+- **In the pod.** `EVE_RUNNER_SPARE_PROJECT_ID` binds it: a submit for
+  another project gets 409. Its job's egress self-check runs as for any job,
+  beside the preparation. It takes one job, then ends like any plain pod. One
+  not taken within `EVE_RUNNER_SPARE_IDLE_SECONDS` exits.
+- **Replenish.** When a job of a class with spares on is over and its pod
+  removed, the worker starts (in the background, one at a time per project
+  and class in a worker) a spare for its project when the project has fewer
+  than `runner.spares.<class>` untaken spares of the current build and the
+  instance fewer than `runner.spares.max_total` (counting creates in
+  flight; two worker replicas may overshoot by one). Untaken spares of
+  another build are deleted then. Not earlier: a pod booting beside a job
+  that is starting competes with it for the node's CPU, and on a small
+  runner node that costs the job more than the spare saves the next one. A
+  project's next job, a chat turn's follow-up say, then skips the pod start;
+  the spare boots while the person reads the reply.
+- **Deadline.** `activeDeadlineSeconds` = idle life + a plain pod's
+  (`EVE_K8S_ACTIVE_DEADLINE_SECONDS`, default 7200), so a job taking a spare
+  has at least a plain pod's time.
+- **The reaper** keeps an untaken spare until its idle life + 10 minutes
+  (one that never started, its deadline not running, goes then) and treats a
+  taken one like any job's pod.
+
+Spares hold the class's requests on the runner node while idle (chat: 100m
+CPU, 512Mi memory).
 
 ### Runner pod labels
 
@@ -274,8 +439,10 @@ Stable; egress policies select on them.
 | `eve.type` | every runner pod | `runner` |
 | `eve.horizon/runner` | every runner pod (warm, claimed, plain) | `true` |
 | `eve.horizon/job-class` | every runner pod | `chat`, `job` or `heavy` |
-| `eve.horizon/project-id` | claimed and plain pods | the project id |
-| `eve.horizon/attempt-id` | claimed and plain pods | the attempt id |
+| `eve.horizon/project-id` | claimed, plain and spare pods | the project id |
+| `eve.horizon/attempt-id` | claimed and plain pods (not spares: a taken spare gets the `eve.attempt_id` annotation) | the attempt id |
+| `eve.horizon/spare` | spare pods | `true` |
+| `eve.horizon/spare-build` | spare pods | what the spare was built from (see Spares) |
 
 A warm pod has only the first three until it is claimed, so egress fails
 closed: `eve-runner-deny` (k8s/base) denies every `eve.horizon/runner=true`
@@ -291,7 +458,8 @@ every claim fails with `InvalidMetadata` (and falls back to plain pods).
 `k8s/base/runner-rbac.yaml`: a Role in the runner namespace with `create`,
 `get`, `delete` and `watch` on `sandboxclaims`; `get`, `list`, `create`,
 `patch` and `update` on `sandboxtemplates` and `sandboxwarmpools` (to render
-them); and pods and claims for the plain fallback. Nothing on `sandboxes`:
+them); pods and claims for the plain fallback; and `patch` on pods, to take
+a spare by its annotations. Nothing on `sandboxes`:
 only the controller creates them. The reaper scans both namespaces and leaves
 pods and claims owned by a `Sandbox` to the controller.
 

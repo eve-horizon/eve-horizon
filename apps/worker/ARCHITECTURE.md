@@ -40,8 +40,10 @@ executes against env namespaces but does not live inside them.
 | `EVE_RUNTIME` | Execution mode (`docker` or `k8s`) | `docker` |
 | `EVE_RUNNER_IMAGE` | Docker image for runner pods | Required |
 | `EVE_K8S_NAMESPACE` | Namespace for runner pods | `eve` |
-| `EVE_K8S_WORKSPACE_SIZE` | PVC size for workspace | `10Gi` |
-| `EVE_K8S_POD_READY_TIMEOUT` | Pod readiness timeout | `120s` |
+| `EVE_K8S_WORKSPACE_SIZE` | Heavy runners' workspace limit (a claim of this size with `EVE_K8S_RUNNER_WORKSPACE=pvc`) | `20Gi` |
+| `EVE_K8S_POD_READY_TIMEOUT` | Pod readiness timeout (held 30 s under the orchestrator's init watchdog) | `4m` |
+| `EVE_K8S_RUNNER_CPU_REQUEST` / `_LIMIT`, `EVE_K8S_RUNNER_MEMORY_REQUEST` / `_LIMIT` | The job class's sizing | `250m` / `2000m`, `1Gi` / `4Gi` |
+| `EVE_K8S_RUNNER_EPHEMERAL_STORAGE_REQUEST` | Node disk every runner pod requests for its workspace and volumes | `1Gi` |
 | `EVE_RUNNER_SERVICE_ACCOUNT` | Service account for runner pods; use one with no RBAC (for example `eve-runner`) | namespace default |
 | `EVE_RUNNER_AUTOMOUNT_SERVICE_ACCOUNT_TOKEN` | `true` mounts the API token into runner pods | `false` |
 | `EVE_RUNNER_NODE_SELECTOR_KEY` / `_VALUE` | Node label runner pods must land on (set both) | - |

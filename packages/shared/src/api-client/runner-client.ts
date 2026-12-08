@@ -42,11 +42,12 @@ export class RunnerApiClient {
   get jobId(): string { return this.opts.jobId; }
   get attemptId(): string { return this.opts.attemptId; }
 
-  private async post(route: string, body: unknown): Promise<void> {
+  private async post(route: string, body: unknown, opts: { timeoutMs?: number } = {}): Promise<void> {
     const response = await this.fetchImpl(`${this.base}/${route}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${this.opts.jobToken}` },
       body: JSON.stringify(body),
+      ...(opts.timeoutMs ? { signal: AbortSignal.timeout(opts.timeoutMs) } : {}),
     });
     if (!response.ok) {
       const text = await response.text().catch(() => '');
@@ -62,8 +63,9 @@ export class RunnerApiClient {
     return this.post('events', { type, payload });
   }
 
-  updateRuntimeMeta(meta: Record<string, unknown>): Promise<void> {
-    return this.post('runtime-meta', { meta });
+  /** `timeoutMs` bounds one request (connect, headers and body), for callers that retry. */
+  updateRuntimeMeta(meta: Record<string, unknown>, opts: { timeoutMs?: number } = {}): Promise<void> {
+    return this.post('runtime-meta', { meta }, opts);
   }
 
   createThreadMessage(message: { thread_id: string; body: string; actor_type: string; actor_id: string; id?: string }): Promise<void> {

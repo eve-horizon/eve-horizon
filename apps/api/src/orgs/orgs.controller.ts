@@ -65,9 +65,7 @@ export class OrgsController {
     @Body(new ZodValidationPipe(CreateOrgRequestSchema)) body: CreateOrgRequest,
     @CurrentUser() caller: AuthUser | undefined,
   ): Promise<OrgResponse> {
-    if (body.owner_user_id && !caller?.is_admin) {
-      throw new ForbiddenException('Only admins can set owner_user_id');
-    }
+    assertSystemAdmin(caller);
     return this.orgsService.create(body, caller?.user_id);
   }
 
@@ -86,9 +84,7 @@ export class OrgsController {
     @Body(new ZodValidationPipe(CreateOrgRequestSchema)) body: CreateOrgRequest,
     @CurrentUser() caller: AuthUser | undefined,
   ): Promise<OrgResponse> {
-    if (body.owner_user_id && !caller?.is_admin) {
-      throw new ForbiddenException('Only admins can set owner_user_id');
-    }
+    assertSystemAdmin(caller);
     return this.orgsService.ensure(body, caller?.user_id);
   }
 
@@ -329,5 +325,15 @@ export class OrgsController {
     @Param('user_id') userId: string,
   ): Promise<void> {
     await this.orgsService.removeMember(orgId, userId);
+  }
+}
+
+/**
+ * Creating an org is for system admins only, whatever permissions a token
+ * carries (custom roles and service-principal scopes included).
+ */
+function assertSystemAdmin(caller: AuthUser | undefined): void {
+  if (!caller?.is_admin) {
+    throw new ForbiddenException('Only a system admin can create an org');
   }
 }

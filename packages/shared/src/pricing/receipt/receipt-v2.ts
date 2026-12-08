@@ -28,6 +28,37 @@ export type ExecutionReceiptPhases = {
   harness_ms: number | null;
 };
 
+/**
+ * Where `orchestrator_ms` went for a job run in a runner pod, from the
+ * attempt's `runtime_meta.pod_timing` (the worker's millisecond marks and the
+ * pod's whole-second condition times). Null phases were not measured.
+ */
+export type ExecutionReceiptStartup = {
+  backend: 'pod' | 'sandbox';
+  runner_class: string;
+  /** A claim served by a pod warmed before it. */
+  warm: boolean | null;
+  node: string | null;
+  /** Claimed to the worker beginning dispatch: orchestrator and worker preparation. */
+  prepare_ms: number | null;
+  /** Claimed to the worker receiving the job: the orchestrator's part of prepare_ms. */
+  handoff_ms: number | null;
+  egress_ms: number | null;
+  /** A SandboxClaim given up for a plain pod: the time it cost. */
+  fallback_ms: number | null;
+  create_ms: number | null;
+  /** Create sent to the pod (or claim) seen Ready: the whole wait for a pod. */
+  ready_ms: number | null;
+  schedule_ms: number | null;
+  volume_ms: number | null;
+  init_ms: number | null;
+  pull_ms: number | null;
+  start_ms: number | null;
+  boot_ms: number | null;
+  health_ms: number | null;
+  submit_ms: number | null;
+};
+
 export type ExecutionReceiptLlmTotals = {
   input_tokens: number;
   output_tokens: number;
@@ -109,6 +140,8 @@ export type ExecutionReceiptV2 = {
   scope: ExecutionReceiptScope;
   timing: ExecutionReceiptTiming;
   phases: ExecutionReceiptPhases;
+  /** Runner pod start-up, when the attempt ran in one and recorded it. */
+  startup?: ExecutionReceiptStartup | null;
   llm: {
     total_calls: number;
     totals: ExecutionReceiptLlmTotals;
