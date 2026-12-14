@@ -35,6 +35,7 @@ import {
   normalizeManagedDbExtensions,
   quotePostgresIdentifier,
   sharedPreloadLibrariesContains,
+  managedDbTenantNeverHandedOver,
   untrustedManagedDbExtensionError,
   untrustedManagedDbExtensionsAllowed,
   buildManagedDbRoleGrantSql,
@@ -214,6 +215,7 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     desired_extensions: string[];
     enabled_extensions: string[];
     desired_roles: ManagedDbRoleDeclaration[];
+    ready_at?: Date | string | null;
     deleted_at?: Date | string | null;
     updated_at?: Date | string | null;
     last_error_code?: string | null;
@@ -314,6 +316,8 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
       desired_extensions: string[];
       enabled_extensions: string[];
       desired_roles: ManagedDbRoleDeclaration[];
+      credential_secret_ref?: string | null;
+      ready_at?: Date | string | null;
     },
     token: string,
   ): Promise<void> {
@@ -337,7 +341,12 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     if (instance.provider === 'local') {
       const connectionUrl = await this.provisionLocalDb(instance, tenant);
       if (desiredExtensions.length > 0) {
-        await this.installTenantExtensions(instance, tenant, desiredExtensions);
+        // A retry after a failure provisions again, so "provisioning" alone
+        // does not mean new: the tenant's record says whether its project
+        // has ever had the database.
+        await this.installTenantExtensions(instance, tenant, desiredExtensions, {
+          newDatabase: managedDbTenantNeverHandedOver(tenant),
+        });
         await this.managedDb.markTenantExtensionsEnabled(
           tenant.id,
           token,
@@ -393,7 +402,8 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
         `[managed-db-reconciler] Installing extension(s) for tenant ${tenant.id}: ` +
         missingExtensions.join(', '),
       );
-      await this.installTenantExtensions(instance, tenant, missingExtensions);
+      // A tenant being modified is in use.
+      await this.installTenantExtensions(instance, tenant, missingExtensions, { newDatabase: false });
       await this.managedDb.markTenantExtensionsEnabled(
         tenant.id,
         token,
@@ -678,6 +688,10 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     },
     tenant: { id: string; db_name: string; db_user: string },
     requestedExtensions: SupportedExtension[],
+    opts: {
+      /** The database has never been handed to its project (see managedDbTenantNeverHandedOver). */
+      newDatabase: boolean;
+    },
   ): Promise<void> {
     const needsTenantConnection = requestedExtensions.some(
       (extension) => getSupportedExtensionDefinition(extension).installScope === 'tenant_db',
@@ -743,25 +757,33 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
           }
         }
 
-        // An untrusted extension's script would run as this login in the
-        // tenant's "public" (see untrustedManagedDbExtensionError). One that
-        // is already installed runs nothing: CREATE ... IF NOT EXISTS skips it.
+        // An untrusted extension's script runs as this login in the tenant's
+        // "public" (see untrustedManagedDbExtensionError): safe in a database
+        // its project has never had, so nothing of the project's is there.
+        // One that is already installed runs nothing: CREATE ... IF NOT
+        // EXISTS skips it.
         if (
           definition.installScope === 'tenant_db' &&
           available.installed_version === null &&
           available.trusted !== true
         ) {
-          if (!untrustedManagedDbExtensionsAllowed()) {
+          if (opts.newDatabase) {
+            this.logger.log(
+              `[managed-db-reconciler] Installing untrusted extension "${definition.extname}" into tenant ` +
+              `${tenant.id}, whose database its project has never had`,
+            );
+          } else if (untrustedManagedDbExtensionsAllowed()) {
+            this.logger.warn(
+              `[managed-db-reconciler] Installing untrusted extension "${definition.extname}" into tenant ` +
+              `${tenant.id}, a database in use, because ${MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS_ENV}=true`,
+            );
+          } else {
             throw new ManagedDbProvisioningError(
               'provider_unsupported',
               `${untrustedManagedDbExtensionError(extension)} ` +
               `(Postgres extname "${definition.extname}" on instance ${instance.id}, tenant ${tenant.id})`,
             );
           }
-          this.logger.warn(
-            `[managed-db-reconciler] Installing untrusted extension "${definition.extname}" into tenant ` +
-            `${tenant.id} because ${MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS_ENV}=true`,
-          );
         }
 
         // A tenant database's extensions go into "public", by name (the

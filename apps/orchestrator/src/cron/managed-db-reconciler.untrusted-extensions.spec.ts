@@ -10,8 +10,10 @@ import { ManagedDbReconcilerService } from './managed-db-reconciler.service.js';
  * pg_temp), so an object the tenant plants in "public" can be called by the
  * script with the platform login's rights. PostgreSQL vouches only for the
  * scripts of extensions it marks trusted. The reconciler asks the server
- * which those are and refuses the rest, unless the platform opts in with
- * EVE_MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS=true.
+ * which those are, and installs the rest only into a database its project
+ * has never had (no stored credential, never ready), where nothing of the
+ * project's can be. A database in use gets one only when the platform opts
+ * in with EVE_MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS=true.
  *
  * The last block needs a real Postgres whose login is a superuser: set
  * TEST_DATABASE_URL. It creates and drops its own tenant database and role.
@@ -88,6 +90,7 @@ function buildTenant(overrides: Record<string, unknown> = {}) {
     desired_class: null,
     provider_tenant_id: null,
     credential_secret_ref: null,
+    ready_at: null,
     snapshot_on_delete: false,
     org_id: 'org_1',
     project_id: 'proj_1',
@@ -121,6 +124,12 @@ function createService(tenant: ReturnType<typeof buildTenant>) {
 const UNTRUSTED: CatalogRow = { installed_version: null, trusted: false };
 const TRUSTED: CatalogRow = { installed_version: null, trusted: true };
 
+/** A tenant whose project has had its database: it was handed over once. */
+const HANDED_OVER = {
+  credential_secret_ref: 'postgres://acme-shop-test-u-1a2b3c:pw@db.internal:5432/acme-shop-test-1a2b3c',
+  ready_at: new Date('2026-12-01T09:00:00Z'),
+};
+
 describe('installing extensions on a tenant database', () => {
   const originalEnv = { ...process.env };
   let adminSql: FakeSql;
@@ -151,19 +160,44 @@ describe('installing extensions on a tenant database', () => {
 
   const createExtensions = () => tenantSql.statements.filter((statement) => statement.startsWith('CREATE EXTENSION'));
 
-  it('refuses one the server does not mark trusted, naming the opt-in, and runs no install script', async () => {
+  it('installs one the server does not mark trusted into a database its project has never had', async () => {
     const managedDb = await reconcile(buildTenant({ desired_extensions: ['postgis'] }), { postgis: UNTRUSTED });
 
+    expect(createExtensions()).toEqual(['CREATE EXTENSION IF NOT EXISTS "postgis" SCHEMA "public"']);
+    expect(managedDb.markTenantExtensionsEnabled).toHaveBeenCalledWith('mdbt_1', expect.any(String), ['postgis']);
+    expect(managedDb.transitionStatus).toHaveBeenCalledWith('mdbt_1', expect.any(String), 'ready', expect.anything());
+    expect(managedDb.failOperation).not.toHaveBeenCalled();
+  });
+
+  it('refuses one for a database its project has had, even on a retry that provisions again, and runs no install script', async () => {
+    const managedDb = await reconcile(buildTenant({ ...HANDED_OVER, desired_extensions: ['postgis'] }), { postgis: UNTRUSTED });
+
     expect(managedDb.failOperation).toHaveBeenCalledWith('mdbt_1', expect.any(String), {
-        code: 'provider_unsupported',
-        message: expect.stringContaining(`${OPT_IN}=true`),
-      });
+      code: 'provider_unsupported',
+      message: expect.stringMatching(/only into a new database[\s\S]*EVE_MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS=true/),
+    });
     expect(createExtensions()).toEqual([]);
     expect(managedDb.markTenantExtensionsEnabled).not.toHaveBeenCalled();
   });
 
+  it('counts either mark of a handover, and a record without them, as in use', async () => {
+    for (const record of [
+      { credential_secret_ref: HANDED_OVER.credential_secret_ref },
+      { ready_at: HANDED_OVER.ready_at },
+    ]) {
+      const managedDb = await reconcile(buildTenant({ ...record, desired_extensions: ['postgis'] }), { postgis: UNTRUSTED });
+      expect(managedDb.failOperation).toHaveBeenCalledWith('mdbt_1', expect.any(String), expect.objectContaining({ code: 'provider_unsupported' }));
+      expect(createExtensions()).toEqual([]);
+    }
+
+    const { ready_at: _omitted, ...withoutReadyAt } = buildTenant({ desired_extensions: ['postgis'] });
+    const managedDb = await reconcile(withoutReadyAt as ReturnType<typeof buildTenant>, { postgis: UNTRUSTED });
+    expect(managedDb.failOperation).toHaveBeenCalledWith('mdbt_1', expect.any(String), expect.objectContaining({ code: 'provider_unsupported' }));
+    expect(createExtensions()).toEqual([]);
+  });
+
   it('goes by the server\'s flag, not the registry\'s expectation', async () => {
-    const managedDb = await reconcile(buildTenant({ desired_extensions: ['pg_trgm'] }), { pg_trgm: UNTRUSTED });
+    const managedDb = await reconcile(buildTenant({ ...HANDED_OVER, desired_extensions: ['pg_trgm'] }), { pg_trgm: UNTRUSTED });
 
     expect(managedDb.failOperation).toHaveBeenCalledWith('mdbt_1', expect.any(String), expect.objectContaining({ code: 'provider_unsupported' }));
     expect(createExtensions()).toEqual([]);
@@ -171,6 +205,7 @@ describe('installing extensions on a tenant database', () => {
 
   it('refuses one added to a tenant that is already in use', async () => {
     const managedDb = await reconcile(buildTenant({
+      ...HANDED_OVER,
       status: 'modifying',
       desired_extensions: ['pgvector', 'pg_trgm'],
       enabled_extensions: ['pg_trgm'],
@@ -193,22 +228,22 @@ describe('installing extensions on a tenant database', () => {
     expect(managedDb.transitionStatus).toHaveBeenCalledWith('mdbt_1', expect.any(String), 'ready', expect.anything());
   });
 
-  it('leaves an untrusted extension that is already installed as it is', async () => {
-    const managedDb = await reconcile(buildTenant({ desired_extensions: ['postgis'] }), {
+  it('leaves an untrusted extension that is already installed as it is, in a database in use', async () => {
+    const managedDb = await reconcile(buildTenant({ ...HANDED_OVER, desired_extensions: ['postgis'] }), {
       postgis: { installed_version: '3.4.2', trusted: false },
     });
 
     expect(managedDb.transitionStatus).toHaveBeenCalledWith('mdbt_1', expect.any(String), 'ready', expect.anything());
   });
 
-  it('installs an untrusted extension when the platform opts in with exactly "true"', async () => {
+  it('installs one into a database in use only when the platform opts in with exactly "true"', async () => {
     process.env[OPT_IN] = '1';
-    const refused = await reconcile(buildTenant({ desired_extensions: ['postgis'] }), { postgis: UNTRUSTED });
+    const refused = await reconcile(buildTenant({ ...HANDED_OVER, desired_extensions: ['postgis'] }), { postgis: UNTRUSTED });
     expect(refused.failOperation).toHaveBeenCalledWith('mdbt_1', expect.any(String), expect.anything());
     expect(createExtensions()).toEqual([]);
 
     process.env[OPT_IN] = 'true';
-    const allowed = await reconcile(buildTenant({ desired_extensions: ['postgis'] }), { postgis: UNTRUSTED });
+    const allowed = await reconcile(buildTenant({ ...HANDED_OVER, desired_extensions: ['postgis'] }), { postgis: UNTRUSTED });
     expect(createExtensions()).toEqual(['CREATE EXTENSION IF NOT EXISTS "postgis" SCHEMA "public"']);
     expect(allowed.transitionStatus).toHaveBeenCalledWith('mdbt_1', expect.any(String), 'ready', expect.anything());
   });
@@ -224,11 +259,16 @@ describe.skipIf(!testDbUrl)('a real tenant database (real Postgres)', () => {
   let server: Db;
   let tenantSide: Db;
 
-  function installTenantExtensions(extensions: string[]): Promise<void> {
+  function installTenantExtensions(extensions: string[], opts: { newDatabase: boolean }): Promise<void> {
     const service = new ManagedDbReconcilerService(mockDb) as unknown as {
-      installTenantExtensions: (target: typeof instance, tenant: object, extensions: string[]) => Promise<void>;
+      installTenantExtensions: (
+        target: typeof instance,
+        tenant: object,
+        extensions: string[],
+        opts: { newDatabase: boolean },
+      ) => Promise<void>;
     };
-    return service.installTenantExtensions(target, tenant, extensions);
+    return service.installTenantExtensions(target, tenant, extensions, opts);
   }
 
   async function installed(): Promise<Array<{ extname: string; schema: string }>> {
@@ -245,9 +285,10 @@ describe.skipIf(!testDbUrl)('a real tenant database (real Postgres)', () => {
     const url = new URL(testDbUrl!);
     target = { ...instance, provider_instance_id: 'local-test', host: url.hostname, port: Number(url.port || 5432) };
     process.env.DATABASE_URL = testDbUrl;
-    // PostGIS is not on the test server; dblink, which PostgreSQL does not
-    // mark trusted either, stands in for it.
+    // PostGIS and pgvector may not be on the test server; dblink and
+    // postgres_fdw, which PostgreSQL does not mark trusted either, stand in.
     standIns.extnames.postgis = 'dblink';
+    standIns.extnames.pgvector = 'postgres_fdw';
     server = createDb(testDbUrl!);
     await server.unsafe(`CREATE ROLE "${tenant.db_user}" LOGIN`);
     await server.unsafe(`CREATE DATABASE "${tenant.db_name}" OWNER "${tenant.db_user}"`);
@@ -262,6 +303,7 @@ describe.skipIf(!testDbUrl)('a real tenant database (real Postgres)', () => {
   afterAll(async () => {
     process.env = { ...originalEnv };
     delete standIns.extnames.postgis;
+    delete standIns.extnames.pgvector;
     await tenantSide?.end({ timeout: 1 });
     if (!server) return;
     await server`
@@ -272,14 +314,14 @@ describe.skipIf(!testDbUrl)('a real tenant database (real Postgres)', () => {
     await server.end({ timeout: 1 });
   });
 
-  it('installs pg_trgm, which the server marks trusted', async () => {
-    await installTenantExtensions(['pg_trgm']);
+  it('installs pg_trgm, which the server marks trusted, into a database in use', async () => {
+    await installTenantExtensions(['pg_trgm'], { newDatabase: false });
 
     expect(await installed()).toEqual([{ extname: 'pg_trgm', schema: 'public' }]);
   });
 
-  it('refuses an extension the server does not mark trusted and installs nothing', async () => {
-    await expect(installTenantExtensions(['postgis'])).rejects.toMatchObject({
+  it('refuses an extension the server does not mark trusted for a database in use, and installs nothing', async () => {
+    await expect(installTenantExtensions(['postgis'], { newDatabase: false })).rejects.toMatchObject({
       code: 'provider_unsupported',
       message: expect.stringContaining(`${OPT_IN}=true`),
     });
@@ -287,14 +329,24 @@ describe.skipIf(!testDbUrl)('a real tenant database (real Postgres)', () => {
     expect(await installed()).toEqual([{ extname: 'pg_trgm', schema: 'public' }]);
   });
 
-  it('installs it into "public" when the platform opts in', async () => {
-    process.env[OPT_IN] = 'true';
-
-    await installTenantExtensions(['postgis']);
+  it('installs it into "public" in a database its project has never had', async () => {
+    await installTenantExtensions(['postgis'], { newDatabase: true });
 
     expect(await installed()).toEqual([
       { extname: 'dblink', schema: 'public' },
       { extname: 'pg_trgm', schema: 'public' },
+    ]);
+  });
+
+  it('installs one into a database in use when the platform opts in', async () => {
+    process.env[OPT_IN] = 'true';
+
+    await installTenantExtensions(['pgvector'], { newDatabase: false });
+
+    expect(await installed()).toEqual([
+      { extname: 'dblink', schema: 'public' },
+      { extname: 'pg_trgm', schema: 'public' },
+      { extname: 'postgres_fdw', schema: 'public' },
     ]);
   });
 });

@@ -81,15 +81,14 @@ describe('managed DB extension manifest schema', () => {
     expect(parsed.error.issues.some((issue) => issue.message.includes('preload candidate'))).toBe(true);
   });
 
-  it('refuses extensions PostgreSQL does not mark trusted, saying why and how to opt in', () => {
+  it('accepts extensions PostgreSQL does not mark trusted without the opt-in: Eve installs them into new databases', () => {
+    // Adding one to a database in use is refused at deploy and by the
+    // reconciler, where the tenant's record is known (not here).
     const parsed = parseManifest(['pg_trgm', 'postgis']);
 
-    expect(parsed.success).toBe(false);
-    if (parsed.success) return;
-    const messages = parsed.error.issues.map((issue) => issue.message);
-    expect(messages).toHaveLength(1);
-    expect(messages[0]).toContain('"postgis" is not marked trusted by PostgreSQL');
-    expect(messages[0]).toContain(`${ALLOW_UNTRUSTED}=true`);
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    expect(parsed.data.services?.db?.['x-eve']?.managed?.extensions).toEqual(['postgis', 'pg_trgm']);
   });
 
   it('accepts trusted extensions without the opt-in', () => {

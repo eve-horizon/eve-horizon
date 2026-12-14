@@ -433,9 +433,11 @@ Notes:
 - `extensions` is optional and supports plain tenant-local extensions:
   `postgis`, `pgvector`, `pg_trgm`, `btree_gist`, `hstore`, and `citext`.
 - The manifest name `pgvector` maps to the PostgreSQL extension `vector`.
-- `postgis` and `pgvector` are not marked trusted by PostgreSQL and are
-  rejected unless the platform sets `EVE_MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS=true`
-  (see [Managed DB](db.md#managed-db-current) for why this is dangerous).
+- `postgis` and `pgvector` are not marked trusted by PostgreSQL. Eve installs
+  them only when it creates the environment's database, before the project can
+  reach it; adding one to a database already in use is refused unless the
+  platform sets `EVE_MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS=true` (see
+  [Managed DB](db.md#managed-db-current) for why that is dangerous).
 - Eve installs declared extensions as the backing instance admin during
   provisioning or in-place reconcile, before app migration jobs run.
 - Removing an extension from the manifest does not drop it from an existing DB.

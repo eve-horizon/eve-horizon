@@ -25,7 +25,8 @@ export const MANAGED_DB_ENABLED_PRELOAD_EXTENSIONS_ENV =
 
 /**
  * Set to exactly `true` to let Eve install tenant extensions PostgreSQL does
- * not mark trusted. Dangerous: see untrustedManagedDbExtensionError.
+ * not mark trusted into databases already in use as well as new ones.
+ * Dangerous: see untrustedManagedDbExtensionError.
  */
 export const MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS_ENV =
   'EVE_MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS';
@@ -141,19 +142,43 @@ export function untrustedManagedDbExtensionsAllowed(): boolean {
   return process.env[MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS_ENV] === 'true';
 }
 
+/** Whether PostgreSQL ships this plain extension without marking it trusted. */
+export function isUntrustedManagedDbExtension(name: SupportedExtension): boolean {
+  const definition = SUPPORTED_EXTENSIONS[name];
+  return definition.mode === 'plain' && !definition.trusted;
+}
+
 /**
- * Why Eve refuses a tenant extension PostgreSQL does not mark trusted. Eve
- * installs it as its platform login inside the tenant's database, into
- * "public", which the tenant can write; the install script resolves names
- * there first, so an object the tenant planted could run with Eve's rights.
+ * Whether a tenant's database has never been handed to its project. Eve
+ * stores the tenant's credential and sets ready_at only when it first hands
+ * the database over, and a failure keeps both; until then no one but Eve can
+ * log in, so nothing the project planted can be in it. A record without the
+ * fields counts as handed over.
+ */
+export function managedDbTenantNeverHandedOver(tenant: {
+  credential_secret_ref?: string | null;
+  ready_at?: Date | string | null;
+}): boolean {
+  return tenant.credential_secret_ref === null && tenant.ready_at === null;
+}
+
+/**
+ * Why Eve will not add a tenant extension PostgreSQL does not mark trusted to
+ * a database already in use. Eve installs it as its platform login inside the
+ * tenant's database, into "public", which the tenant can write; the install
+ * script resolves names there first, so an object the tenant planted could
+ * run with Eve's rights. A database Eve has not yet handed over has no such
+ * object, so there it installs the extension.
  */
 export function untrustedManagedDbExtensionError(name: string): string {
   return (
-    `Managed DB extension "${name}" is not marked trusted by PostgreSQL, so Eve does not install it: ` +
-    `its install script would run as Eve's platform login in the tenant database's "public" schema, ` +
-    `which the tenant can write. A platform admin may set ${MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS_ENV}=true ` +
-    `on the API, worker and orchestrator to allow it. That is dangerous: install it only into databases ` +
-    `whose "public" no tenant can write yet, such as a new database before it is handed over.`
+    `Managed DB extension "${name}" is not marked trusted by PostgreSQL, so Eve installs it only into a new ` +
+    `database, before its project can reach it: the install script runs as Eve's platform login in the ` +
+    `database's "public" schema, which the project can write once it has the database. Declare it when the ` +
+    `database is first created (for an environment already in use, that means a new database). A platform ` +
+    `admin may set ${MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS_ENV}=true on the API, worker and orchestrator to ` +
+    `install it into a database in use. That is dangerous: an object the project planted in "public" would ` +
+    `run with Eve's rights.`
   );
 }
 
@@ -172,11 +197,10 @@ export function getManagedDbExtensionValidationError(
     return `Provider-gated managed DB extension "${name}" is disabled. Configure provider preload support and set ${MANAGED_DB_ENABLED_PRELOAD_EXTENSIONS_ENV}=${name}.`;
   }
 
-  const definition = SUPPORTED_EXTENSIONS[name];
-  if (definition.mode === 'plain' && !definition.trusted && !untrustedManagedDbExtensionsAllowed()) {
-    return untrustedManagedDbExtensionError(name);
-  }
-
+  // An extension PostgreSQL does not mark trusted is declarable: Eve installs
+  // it into a new database before handing it over. Adding one to a database
+  // in use is refused at deploy (ManagedDbProvisioner) and by the reconciler,
+  // where the tenant's record is known.
   return null;
 }
 

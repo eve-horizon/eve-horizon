@@ -142,20 +142,26 @@ Notes:
   roles.
 - Plain declarable extensions are `postgis`, `pgvector`, `pg_trgm`, `btree_gist`, `hstore`, and `citext`.
 - Eve installs a tenant's extensions as its platform login, inside the tenant's
-  database and into `public`, which the tenant can write. An extension's install
-  script resolves names in that schema first, so an object the tenant planted
-  there could run with the platform login's rights. PostgreSQL vouches only for
-  the scripts of extensions it marks trusted (`pg_trgm`, `btree_gist`, `hstore`,
-  `citext`). `postgis` and `pgvector` are not, and are refused: manifest
-  validation rejects them, and the reconciler checks the server's own
-  `pg_available_extension_versions.trusted` flag for the version it would
-  install and fails the tenant with `provider_unsupported` before any script
-  runs. An extension already installed in the database is left as it is.
+  database and into `public`, which the tenant can write once it has the
+  database. An extension's install script resolves names in that schema first,
+  so an object the tenant planted there could run with the platform login's
+  rights. PostgreSQL vouches only for the scripts of extensions it marks trusted
+  (`pg_trgm`, `btree_gist`, `hstore`, `citext`). `postgis` and `pgvector` are not.
+- So Eve installs an untrusted extension **only into a database its project has
+  never had**: one with no stored credential that has never been ready. Until
+  Eve hands a database over, no one else can log in to it, so nothing of the
+  project's can be in it. Declare `postgis` or `pgvector` when the environment's
+  database is first created.
+- Adding an untrusted extension to a database in use is refused: the deploy
+  fails before the tenant is touched, naming the extension, and the reconciler
+  refuses it too (`provider_unsupported`) before any script runs. It checks the
+  server's own `pg_available_extension_versions.trusted` flag for the version it
+  would install. An extension already installed in the database is left as it
+  is. For an environment in use, that means a new database.
 - `EVE_MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS=true` (exactly `true`, on the API,
-  worker and orchestrator) lets Eve install untrusted extensions. **This is
-  dangerous**: set it only while installing into databases whose `public` no
-  tenant can write yet, such as a new database before it is handed over, and
-  unset it afterwards.
+  worker and orchestrator) lets Eve install untrusted extensions into databases
+  in use as well. **This is dangerous**: an object the project planted in
+  `public` would run with Eve's rights. New databases do not need it.
 - Provider-gated preload extensions are rejected unless the platform enables them with `EVE_MANAGED_DB_ENABLED_PRELOAD_EXTENSIONS`. `pg_cron` is the first gated extension; it requires `shared_preload_libraries=pg_cron` on the backing Postgres instance before deploy.
 - `pgvector` is declared as `pgvector` in the manifest but appears as `vector` in `pg_extension`.
 - `pg_cron` follows the AWS RDS model: Eve installs it in the instance admin database (`postgres`) and grants tenant roles `USAGE` on the `cron` schema. Scheduling jobs for tenant databases remains a platform-admin operation.
