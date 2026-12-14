@@ -75,6 +75,7 @@ function buildManagedDb(overrides: Record<string, unknown> = {}) {
     transitionStatus: vi.fn().mockResolvedValue(null),
     syncTenantBackupConfig: vi.fn().mockResolvedValue(null),
     findInstanceById: vi.fn().mockResolvedValue({ id: 'mdbi_1', provider: 'local', region: 'local' }),
+    createTenant: vi.fn(),
     ...overrides,
   };
 }
@@ -101,6 +102,26 @@ describe('a deploy that declares an extension PostgreSQL does not mark trusted',
     delete process.env[OPT_IN];
     vi.useRealTimers();
     vi.clearAllMocks();
+  });
+
+  it('refuses a manifest with two managed_db services before making or touching any tenant', async () => {
+    // Both would be named after the environment, so the second would get the first's database.
+    const managedDb = buildManagedDb({ findTenantByEnv: vi.fn().mockResolvedValue(null) });
+    const managed = { class: 'db.p1', engine: 'postgres' };
+    const manifest = ManifestSchema.parse({
+      schema: 'eve/compose/v2',
+      services: {
+        db: { 'x-eve': { role: 'managed_db', managed } },
+        gis: { 'x-eve': { role: 'managed_db', managed: { ...managed, extensions: ['postgis'] } } },
+      },
+    });
+
+    await expect(createProvisioner(managedDb).resolveManagedDbTenants({ manifest, ...scope }))
+      .rejects.toThrow(/one managed database, but the manifest declares 2 managed_db services \(db, gis\)/);
+
+    expect(managedDb.findTenantByEnv).not.toHaveBeenCalled();
+    expect(managedDb.createTenant).not.toHaveBeenCalled();
+    expectTenantUntouched(managedDb);
   });
 
   it('is refused for a database in use, naming it and saying why, before the tenant is touched', async () => {

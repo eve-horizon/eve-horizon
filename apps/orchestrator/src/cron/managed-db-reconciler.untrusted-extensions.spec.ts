@@ -56,14 +56,12 @@ const instance = {
 
 const mockDb = Object.assign(() => Promise.resolve([]), { json: vi.fn(), end: vi.fn() }) as unknown as Db;
 
-type Stranger = { what: string; rolname: string };
-
 /**
  * A tenant database whose server reports `catalog` for each Postgres extname,
- * and `strangers`: logins other than Eve's that own objects in it or have a
- * session in it.
+ * and `strangers`: what else has a hand in it (objects of another login's, a
+ * session of one, settings made on the database).
  */
-function createFakeSql(catalog: Record<string, CatalogRow>, strangers: Stranger[] = []): FakeSql {
+function createFakeSql(catalog: Record<string, CatalogRow>, strangers: string[] = []): FakeSql {
   const statements: string[] = [];
   const record = (text: string) => statements.push(text.replace(/\s+/g, ' ').trim());
   const sql = ((strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -73,7 +71,7 @@ function createFakeSql(catalog: Record<string, CatalogRow>, strangers: Stranger[
       const row = catalog[values[0] as string];
       return Promise.resolve(row ? [{ name: values[0], ...row }] : []);
     }
-    if (text.includes('pg_shdepend')) return Promise.resolve(strangers);
+    if (text.includes('pg_db_role_setting')) return Promise.resolve(strangers.map((detail) => ({ detail })));
     if (text.includes('pg_extension')) return Promise.resolve([{ schema_name: 'public' }]);
     return Promise.resolve([]);
   }) as FakeSql;
@@ -159,7 +157,7 @@ describe('installing extensions on a tenant database', () => {
   async function reconcile(
     tenant: ReturnType<typeof buildTenant>,
     catalog: Record<string, CatalogRow>,
-    opts: { strangers?: Stranger[]; holders?: unknown[] } = {},
+    opts: { strangers?: string[]; holders?: unknown[] } = {},
   ) {
     adminSql = createFakeSql({});
     tenantSql = createFakeSql(catalog, opts.strangers);
@@ -183,8 +181,10 @@ describe('installing extensions on a tenant database', () => {
 
   it('refuses one for a never-handed-over database that holds another login\'s objects or sessions', async () => {
     for (const stranger of [
-      { what: 'objects owned by', rolname: 'acme-shop-test-u-1a2b3c' },
-      { what: 'a session of', rolname: 'acme-shop-test-u-1a2b3c-app' },
+      'objects owned by "acme-shop-test-u-1a2b3c"',
+      'objects owned by "pg_database_owner"',
+      'a session of "acme-shop-test-u-1a2b3c-app"',
+      'settings made on the database',
     ]) {
       const managedDb = await reconcile(buildTenant({ desired_extensions: ['postgis'] }), { postgis: UNTRUSTED }, {
         strangers: [stranger],
@@ -192,7 +192,7 @@ describe('installing extensions on a tenant database', () => {
 
       expect(managedDb.failOperation).toHaveBeenCalledWith('mdbt_1', expect.any(String), {
         code: 'provider_unsupported',
-        message: expect.stringContaining(`is not untouched (${stranger.what} "${stranger.rolname}")`),
+        message: expect.stringContaining(`is not untouched (${stranger})`),
       });
       expect(createExtensions()).toEqual([]);
     }
@@ -201,7 +201,7 @@ describe('installing extensions on a tenant database', () => {
   it('installs into such a database only when the platform opts in', async () => {
     process.env[OPT_IN] = 'true';
     const managedDb = await reconcile(buildTenant({ desired_extensions: ['postgis'] }), { postgis: UNTRUSTED }, {
-      strangers: [{ what: 'objects owned by', rolname: 'acme-shop-test-u-1a2b3c' }],
+      strangers: ['objects owned by "acme-shop-test-u-1a2b3c"'],
     });
 
     expect(createExtensions()).toEqual(['CREATE EXTENSION IF NOT EXISTS "postgis" SCHEMA "public"']);
@@ -210,10 +210,10 @@ describe('installing extensions on a tenant database', () => {
 
   it('does not look for strangers when no untrusted extension needs installing', async () => {
     await reconcile(buildTenant({ desired_extensions: ['pg_trgm'] }), { pg_trgm: TRUSTED }, {
-      strangers: [{ what: 'objects owned by', rolname: 'acme-shop-test-u-1a2b3c' }],
+      strangers: ['objects owned by "acme-shop-test-u-1a2b3c"'],
     });
 
-    expect(tenantSql.statements.some((statement) => statement.includes('pg_shdepend'))).toBe(false);
+    expect(tenantSql.statements.some((statement) => statement.includes('pg_db_role_setting'))).toBe(false);
     expect(createExtensions()).toEqual(['CREATE EXTENSION IF NOT EXISTS "pg_trgm" SCHEMA "public"']);
   });
 
@@ -232,6 +232,29 @@ describe('installing extensions on a tenant database', () => {
     expect(adminSql.statements.filter((statement) => /^(CREATE|ALTER|GRANT|REVOKE)/.test(statement))).toEqual([]);
     expect(createExtensions()).toEqual([]);
     expect(managedDb.transitionStatus).not.toHaveBeenCalledWith('mdbt_2', expect.any(String), 'ready', expect.anything());
+  });
+
+  it('refuses a declared role whose login another tenant holds, before taking it over', async () => {
+    adminSql = createFakeSql({});
+    tenantSql = createFakeSql({});
+    const tenant = buildTenant({ desired_roles: [{ name: 'app', grants: 'readwrite' }] });
+    const { service, managedDb } = createService(tenant);
+    managedDb.listOtherTenantsHoldingNames.mockImplementation(async (_id: string, names: { dbName: string | null }) =>
+      names.dbName === null ? [{ id: 'mdbt_9', service_name: 'db', status: 'ready' }] : []);
+    vi.spyOn(service as any, 'connectToInstance').mockReturnValue(adminSql);
+    vi.spyOn(service as any, 'connectToTenantDb').mockReturnValue(tenantSql);
+
+    await service.reconcile();
+
+    expect(managedDb.listOtherTenantsHoldingNames).toHaveBeenCalledWith('mdbt_1', {
+      dbName: null,
+      login: 'acme-shop-test-u-1a2b3c-app',
+    });
+    expect(managedDb.failOperation).toHaveBeenCalledWith('mdbt_1', expect.any(String), {
+      code: 'name_in_use',
+      message: expect.stringContaining('would log in as "acme-shop-test-u-1a2b3c-app", which tenant mdbt_9 already holds'),
+    });
+    expect(adminSql.statements.filter((statement) => statement.includes('acme-shop-test-u-1a2b3c-app'))).toEqual([]);
   });
 
   it('refuses one for a database its project has had, even on a retry that provisions again, and runs no install script', async () => {
@@ -427,6 +450,32 @@ describe.skipIf(!testDbUrl)('a real tenant database (real Postgres)', () => {
     } finally {
       await owner.end({ timeout: 1 });
       await server.unsafe(`ALTER ROLE "${tenant.db_user}" PASSWORD NULL`);
+    }
+  });
+
+  it('refuses it for an object given to pg_database_owner, which leaves no pg_shdepend row', async () => {
+    await tenantSide.unsafe(`CREATE FUNCTION public.hidden() RETURNS int LANGUAGE sql AS 'SELECT 1'`);
+    await tenantSide.unsafe('ALTER FUNCTION public.hidden() OWNER TO pg_database_owner');
+    try {
+      await expect(installTenantExtensions(['postgis'], { newDatabase: true })).rejects.toMatchObject({
+        code: 'provider_unsupported',
+        message: expect.stringContaining('is not untouched (objects owned by "pg_database_owner")'),
+      });
+      expect(await installed()).toEqual([{ extname: 'pg_trgm', schema: 'public' }]);
+    } finally {
+      await tenantSide.unsafe('DROP FUNCTION public.hidden()');
+    }
+  });
+
+  it('refuses it for a database with settings made on it', async () => {
+    await server.unsafe(`ALTER DATABASE "${tenant.db_name}" SET work_mem = '8MB'`);
+    try {
+      await expect(installTenantExtensions(['postgis'], { newDatabase: true })).rejects.toMatchObject({
+        code: 'provider_unsupported',
+        message: expect.stringContaining('is not untouched (settings made on the database)'),
+      });
+    } finally {
+      await server.unsafe(`ALTER DATABASE "${tenant.db_name}" RESET ALL`);
     }
   });
 

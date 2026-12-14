@@ -315,6 +315,7 @@ describe.skipIf(!testDbUrl)('a tenant database that shadows built-ins (real Post
     Object.assign(service, {
       managedDb: {
         upsertTenantRole: vi.fn().mockImplementation(async (input: Record<string, unknown>) => input),
+        listOtherTenantsHoldingNames: vi.fn().mockResolvedValue([]),
       },
     });
     return service as unknown as {

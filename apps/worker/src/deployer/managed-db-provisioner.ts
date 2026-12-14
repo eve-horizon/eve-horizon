@@ -75,6 +75,16 @@ export class ManagedDbProvisioner {
     if (Object.keys(managedServices).length === 0) {
       return { managedValues, trustInputs };
     }
+    // A tenant's database and login are named after its environment, so a
+    // second service would get the first one's (the reconciler refuses it
+    // too, as name_in_use). Say so before any tenant is made.
+    if (Object.keys(managedServices).length > 1) {
+      throw new Error(
+        `Eve gives an environment one managed database, but the manifest declares ` +
+        `${Object.keys(managedServices).length} managed_db services (${Object.keys(managedServices).join(', ')}): ` +
+        `keep one.`,
+      );
+    }
 
     for (const [serviceName, service] of Object.entries(managedServices)) {
       const config = getManagedDbConfig(service);

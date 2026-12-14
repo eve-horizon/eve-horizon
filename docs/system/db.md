@@ -149,17 +149,24 @@ Notes:
   (`pg_trgm`, `btree_gist`, `hstore`, `citext`). `postgis` and `pgvector` are not.
 - So Eve installs an untrusted extension **only into a database its project has
   never had**, and only if the database agrees. The tenant's record must show
-  no stored credential and never ready. Just before the install, on the same
-  connection, the reconciler also checks the database itself: nothing in it may
-  be owned by, and no session in it may belong to, any login but Eve's platform
-  login or a superuser. Ownership is read from `pg_shdepend`, which
-  `CREATE DATABASE` copies from the template, so an object planted in
-  `template1` counts too. Declare `postgis` or `pgvector` when the environment's
-  database is first created.
-- A tenant's database and login are named after its environment. The reconciler
-  refuses to provision a tenant whose database or login another tenant, not yet
-  fully deleted, already holds (`name_in_use`), before it touches either. So an
-  environment has one managed database: a second `managed_db` service fails.
+  no stored credential and never ready. Just before the install the reconciler
+  also reads the database itself. Refusal follows if it finds any of these:
+  - an object owned by any login but Eve's platform login or a superuser. Every
+    per-database catalog with an owner is read, so an object given to
+    `pg_database_owner` counts, and so does one copied from a planted template;
+  - a session of such a login;
+  - a setting made on the database.
+
+  Declare `postgis` or `pgvector` when the environment's database is first
+  created.
+- A tenant's database and login are named after its environment, so an
+  environment has one managed database. A deploy whose manifest declares more
+  than one `managed_db` service fails before any tenant is made. The
+  reconciler refuses to provision a tenant whose database or login another
+  tenant, not yet fully deleted, already holds (`name_in_use`), before it
+  touches either. It also refuses a declared role whose login another tenant
+  holds. Dropping a tenant keeps a database and login that another live tenant
+  also holds.
 - Adding an untrusted extension to a database in use is refused: the deploy
   fails before the tenant is touched, naming the extension, and the reconciler
   refuses it too (`provider_unsupported`) before any script runs. It checks the

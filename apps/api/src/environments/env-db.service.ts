@@ -523,7 +523,7 @@ export class EnvDbService {
         LEFT JOIN pg_available_extension_versions v ON v.name = e.extname AND v.version = e.extversion
         WHERE n.nspname = 'public'
       `;
-      const untrusted = extensions.filter((extension) => extension.trusted !== true).map((extension) => extension.extname);
+      const untrusted = extensions.filter((extension) => extension.trusted === false).map((extension) => extension.extname);
       if (untrusted.length > 0) {
         throw new BadRequestException(
           `Reset drops the "public" schema with everything in it, including ${untrusted.join(', ')}, which ` +
