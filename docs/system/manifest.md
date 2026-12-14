@@ -437,7 +437,8 @@ Notes:
   them only when it creates the environment's database, before the project can
   reach it; adding one to a database already in use is refused unless the
   platform sets `EVE_MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS=true` (see
-  [Managed DB](db.md#managed-db-current) for why that is dangerous).
+  [Managed DB](db.md#managed-db-current) for why that is dangerous). An
+  environment has one managed database, so declare one `managed_db` service.
 - Eve installs declared extensions as the backing instance admin during
   provisioning or in-place reconcile, before app migration jobs run.
 - Removing an extension from the manifest does not drop it from an existing DB.

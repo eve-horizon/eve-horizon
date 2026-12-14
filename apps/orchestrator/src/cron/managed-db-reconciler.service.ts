@@ -339,6 +339,7 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
       includeDisabledProviderGated: true,
     });
     if (instance.provider === 'local') {
+      await this.assertTenantNamesFree(tenant);
       const connectionUrl = await this.provisionLocalDb(instance, tenant);
       if (desiredExtensions.length > 0) {
         // A retry after a failure provisions again, so "provisioning" alone
@@ -701,6 +702,8 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     );
     const tenantSql = needsTenantConnection ? this.connectToTenantDb(instance, tenant) : null;
     const instanceSql = needsInstanceConnection ? this.connectToInstance(instance) : null;
+    // Read once, on this connection, before the first untrusted install.
+    let strangers: string[] | null = null;
 
     try {
       for (const extension of requestedExtensions) {
@@ -758,16 +761,18 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
         }
 
         // An untrusted extension's script runs as this login in the tenant's
-        // "public" (see untrustedManagedDbExtensionError): safe in a database
-        // its project has never had, so nothing of the project's is there.
-        // One that is already installed runs nothing: CREATE ... IF NOT
-        // EXISTS skips it.
+        // "public" (see untrustedManagedDbExtensionError). It is safe only in
+        // a database its project has never had, and only if the database
+        // itself agrees: nothing in it owned by, and no session of, any login
+        // but this one or a superuser. One that is already installed runs
+        // nothing: CREATE ... IF NOT EXISTS skips it.
         if (
           definition.installScope === 'tenant_db' &&
           available.installed_version === null &&
           available.trusted !== true
         ) {
-          if (opts.newDatabase) {
+          strangers ??= opts.newDatabase ? await this.tenantDbStrangers(sql) : [];
+          if (opts.newDatabase && strangers.length === 0) {
             this.logger.log(
               `[managed-db-reconciler] Installing untrusted extension "${definition.extname}" into tenant ` +
               `${tenant.id}, whose database its project has never had`,
@@ -776,6 +781,13 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
             this.logger.warn(
               `[managed-db-reconciler] Installing untrusted extension "${definition.extname}" into tenant ` +
               `${tenant.id}, a database in use, because ${MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS_ENV}=true`,
+            );
+          } else if (opts.newDatabase) {
+            throw new ManagedDbProvisioningError(
+              'provider_unsupported',
+              `Managed DB tenant ${tenant.id} has never been handed over, but its database is not untouched ` +
+              `(${strangers.join('; ')}), so Eve will not install "${extension}" into it. ` +
+              `${untrustedManagedDbExtensionError(extension)}`,
             );
           } else {
             throw new ManagedDbProvisioningError(
@@ -847,6 +859,54 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
    * Create a real Postgres database and role on the local system Postgres.
    * Idempotent: will not fail if the role/database already exists.
    */
+  /**
+   * A tenant's database and login are named after its environment, so a
+   * second managed DB service in one environment would get another tenant's
+   * database and login: provisioning it would reset that tenant's owner
+   * password and take its database for a new one. Refuse instead.
+   */
+  private async assertTenantNamesFree(tenant: { id: string; db_name: string; db_user: string }): Promise<void> {
+    const [holder] = await this.managedDb.listOtherTenantsHoldingNames(tenant.id, tenant.db_name, tenant.db_user);
+    if (holder) {
+      throw new ManagedDbProvisioningError(
+        'name_in_use',
+        `Managed DB tenant ${tenant.id} would use database "${tenant.db_name}" and login "${tenant.db_user}", ` +
+        `which tenant ${holder.id} (service "${holder.service_name}", ${holder.status}) holds. ` +
+        `Eve gives an environment one managed database: declare one managed_db service per environment.`,
+      );
+    }
+  }
+
+  /**
+   * Who, besides this login and superusers, owns anything in the connected
+   * database or has a session in it. Empty means nothing of anyone else's can
+   * be on an extension script's path. Owned objects are read from
+   * pg_shdepend, which CREATE DATABASE also copies from the template, so an
+   * object planted in template1 shows too.
+   */
+  private async tenantDbStrangers(sql: Db): Promise<string[]> {
+    const rows = await sql<{ what: string; rolname: string }[]>`
+      SELECT 'objects owned by' AS what, r.rolname::text AS rolname
+      FROM pg_catalog.pg_shdepend d
+      JOIN pg_catalog.pg_roles r ON r.oid = d.refobjid
+      WHERE d.dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
+        AND d.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass
+        AND d.deptype = 'o'
+        AND r.rolname <> CURRENT_USER
+        AND NOT r.rolsuper
+      UNION
+      SELECT 'a session of' AS what, r.rolname::text AS rolname
+      FROM pg_catalog.pg_stat_activity a
+      JOIN pg_catalog.pg_roles r ON r.oid = a.usesysid
+      WHERE a.datname = pg_catalog.current_database()
+        AND a.pid <> pg_catalog.pg_backend_pid()
+        AND r.rolname <> CURRENT_USER
+        AND NOT r.rolsuper
+      ORDER BY 1, 2
+    `;
+    return rows.map((row) => `${row.what} "${row.rolname}"`);
+  }
+
   private async provisionLocalDb(
     instance: { host: string; port: number },
     tenant: { db_name: string; db_user: string; class: string },

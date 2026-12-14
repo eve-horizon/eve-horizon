@@ -513,12 +513,24 @@ export class EnvDbService {
     const roles = managedTenant ? await this.managedDb.listTenantRoles(managedTenant.id) : [];
 
     await this.withClient(config, sessionContext, true, async (client) => {
-      // Extensions installed in `public` go with it too (DROP ... CASCADE).
-      const extensions = await client<{ extname: string }[]>`
-        SELECT e.extname FROM pg_extension e
+      // Extensions installed in `public` go with it too (DROP ... CASCADE),
+      // and are put back as this login. One PostgreSQL does not mark trusted
+      // (postgis, pgvector) only Eve can install, into a new database, so a
+      // reset would fail on it: refuse first, saying why.
+      const extensions = await client<{ extname: string; trusted: boolean | null }[]>`
+        SELECT e.extname, v.trusted FROM pg_extension e
         JOIN pg_namespace n ON n.oid = e.extnamespace
+        LEFT JOIN pg_available_extension_versions v ON v.name = e.extname AND v.version = e.extversion
         WHERE n.nspname = 'public'
       `;
+      const untrusted = extensions.filter((extension) => extension.trusted !== true).map((extension) => extension.extname);
+      if (untrusted.length > 0) {
+        throw new BadRequestException(
+          `Reset drops the "public" schema with everything in it, including ${untrusted.join(', ')}, which ` +
+          `PostgreSQL does not mark trusted, so only Eve can install it, and only into a new database. Reset ` +
+          `cannot put it back. Drop your own objects instead (for example with a down migration).`,
+        );
+      }
       await client.unsafe('DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;');
       for (const { extname } of extensions) {
         await client.unsafe(`CREATE EXTENSION IF NOT EXISTS ${quotePostgresIdentifier(extname)} SCHEMA "public"`);

@@ -24,9 +24,9 @@ export const MANAGED_DB_ENABLED_PRELOAD_EXTENSIONS_ENV =
   'EVE_MANAGED_DB_ENABLED_PRELOAD_EXTENSIONS';
 
 /**
- * Set to exactly `true` to let Eve install tenant extensions PostgreSQL does
- * not mark trusted into databases already in use as well as new ones.
- * Dangerous: see untrustedManagedDbExtensionError.
+ * Set to exactly `true` on the worker and orchestrator to let Eve install
+ * tenant extensions PostgreSQL does not mark trusted into databases already
+ * in use as well as new ones. Dangerous: see untrustedManagedDbExtensionError.
  */
 export const MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS_ENV =
   'EVE_MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS';
@@ -149,11 +149,12 @@ export function isUntrustedManagedDbExtension(name: SupportedExtension): boolean
 }
 
 /**
- * Whether a tenant's database has never been handed to its project. Eve
- * stores the tenant's credential and sets ready_at only when it first hands
- * the database over, and a failure keeps both; until then no one but Eve can
- * log in, so nothing the project planted can be in it. A record without the
- * fields counts as handed over.
+ * Whether a tenant's record says its database has never been handed to its
+ * project. Eve stores the tenant's credential and sets ready_at only when it
+ * first hands the database over, and a failure keeps both. A record without
+ * the fields counts as handed over. The record alone is not proof: before an
+ * untrusted install the reconciler also checks that no other tenant holds the
+ * database's names and that nothing in the database belongs to anyone else.
  */
 export function managedDbTenantNeverHandedOver(tenant: {
   credential_secret_ref?: string | null;
@@ -167,18 +168,18 @@ export function managedDbTenantNeverHandedOver(tenant: {
  * a database already in use. Eve installs it as its platform login inside the
  * tenant's database, into "public", which the tenant can write; the install
  * script resolves names there first, so an object the tenant planted could
- * run with Eve's rights. A database Eve has not yet handed over has no such
- * object, so there it installs the extension.
+ * run with Eve's rights. So Eve installs one only into a database it has
+ * never handed over and finds untouched.
  */
 export function untrustedManagedDbExtensionError(name: string): string {
   return (
     `Managed DB extension "${name}" is not marked trusted by PostgreSQL, so Eve installs it only into a new ` +
     `database, before its project can reach it: the install script runs as Eve's platform login in the ` +
     `database's "public" schema, which the project can write once it has the database. Declare it when the ` +
-    `database is first created (for an environment already in use, that means a new database). A platform ` +
-    `admin may set ${MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS_ENV}=true on the API, worker and orchestrator to ` +
-    `install it into a database in use. That is dangerous: an object the project planted in "public" would ` +
-    `run with Eve's rights.`
+    `environment's database is first created (for an environment already in use, that means a new ` +
+    `environment). A platform admin may set ${MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS_ENV}=true on the worker ` +
+    `and orchestrator to install it into a database in use. That is dangerous: an object the project planted ` +
+    `in "public" would run with Eve's rights.`
   );
 }
 

@@ -72,6 +72,7 @@ function createService(tenant: ReturnType<typeof deletingTenant>, overrides: Rec
     failOperation: vi.fn().mockResolvedValue({ ...tenant, status: 'failed' }),
     markTenantDeleted: vi.fn().mockResolvedValue(true),
     listTenantRoles: vi.fn().mockResolvedValue([]),
+    listOtherTenantsHoldingNames: vi.fn().mockResolvedValue([]),
     deleteTenantRoles: vi.fn().mockResolvedValue(0),
     findTenantById: vi.fn().mockResolvedValue(tenant),
     ...overrides,
