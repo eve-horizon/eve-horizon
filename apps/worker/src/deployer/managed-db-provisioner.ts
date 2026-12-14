@@ -18,6 +18,10 @@ import {
   diffManagedDbRoles,
   hasManagedDbRoleChanges,
   parseManagedDbConnectionUrl,
+  isUntrustedManagedDbExtension,
+  managedDbTenantNeverHandedOver,
+  untrustedManagedDbExtensionError,
+  untrustedManagedDbExtensionsAllowed,
 } from '@eve/shared';
 import { K8sService } from './k8s.service';
 
@@ -71,6 +75,16 @@ export class ManagedDbProvisioner {
     if (Object.keys(managedServices).length === 0) {
       return { managedValues, trustInputs };
     }
+    // A tenant's database and login are named after its environment, so a
+    // second service would get the first one's (the reconciler refuses it
+    // too, as name_in_use). Say so before any tenant is made.
+    if (Object.keys(managedServices).length > 1) {
+      throw new Error(
+        `Eve gives an environment one managed database, but the manifest declares ` +
+        `${Object.keys(managedServices).length} managed_db services (${Object.keys(managedServices).join(', ')}): ` +
+        `keep one.`,
+      );
+    }
 
     for (const [serviceName, service] of Object.entries(managedServices)) {
       const config = getManagedDbConfig(service);
@@ -80,6 +94,22 @@ export class ManagedDbProvisioner {
 
       // Check for existing tenant
       let tenant = await this.managedDb.findTenantByEnv(params.envId, serviceName);
+
+      // Eve installs an extension PostgreSQL does not mark trusted only into
+      // a database its project has never had (untrustedManagedDbExtensionError).
+      // Refuse adding one to a database in use here, before the tenant is
+      // touched: a retry or reconcile would otherwise fail it, and a retry
+      // sets a new owner password the running app does not have.
+      if (tenant && !managedDbTenantNeverHandedOver(tenant) && !untrustedManagedDbExtensionsAllowed()) {
+        const enabled = new Set(tenant.enabled_extensions ?? []);
+        const added = desiredExtensions.filter((extension) => isUntrustedManagedDbExtension(extension) && !enabled.has(extension));
+        if (added.length > 0) {
+          throw new Error(
+            `Managed DB for service "${serviceName}" is already in use, so Eve will not add ${added.join(', ')}: ` +
+            untrustedManagedDbExtensionError(added[0]),
+          );
+        }
+      }
 
       if (tenant?.status === 'failed') {
         const token = crypto.randomUUID();

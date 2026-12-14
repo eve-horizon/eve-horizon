@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   managedDb: { findReadyTenantByEnv: vi.fn(), listTenantsByOrg: vi.fn(), listTenantRoles: vi.fn() },
   accessGroups: { listGroupIdsForPrincipal: vi.fn() },
   publicExtensions: [] as string[],
+  /** Extensions in public that the server does not mark trusted. */
+  untrustedExtensions: [] as string[],
   statements: [] as string[],
 }));
 
@@ -44,7 +46,9 @@ function fakeClient() {
     vi.fn(async (strings: TemplateStringsArray) => {
       const text = strings.join('?').replace(/\s+/g, ' ').trim();
       mocks.statements.push(text);
-      if (text.includes('pg_extension')) return mocks.publicExtensions.map((extname) => ({ extname }));
+      if (text.includes('pg_extension')) {
+        return mocks.publicExtensions.map((extname) => ({ extname, trusted: !mocks.untrustedExtensions.includes(extname) }));
+      }
       return [];
     }),
     {
@@ -81,6 +85,7 @@ describe('EnvDbService reset keeps extensions and role grants', () => {
     vi.stubEnv('DATABASE_URL', PLATFORM_DATABASE_URL);
     mocks.statements = [];
     mocks.publicExtensions = ['pg_trgm'];
+    mocks.untrustedExtensions = [];
     mocks.projects.findById.mockResolvedValue({ id: 'proj_1', org_id: 'org_1', slug: 'shop' });
     mocks.environments.findByProjectAndName.mockResolvedValue({
       id: 'env_1', name: 'dev', namespace: null, db_ref: null, overrides_json: {},
@@ -114,6 +119,17 @@ describe('EnvDbService reset keeps extensions and role grants', () => {
     const ext = mocks.statements.indexOf('CREATE EXTENSION IF NOT EXISTS "pg_trgm" SCHEMA "public"');
     expect(drop).toBeGreaterThanOrEqual(0);
     expect(ext).toBeGreaterThan(drop);
+  });
+
+  it('refuses, before dropping anything, a database with an extension only Eve can install', async () => {
+    mocks.publicExtensions = ['postgis', 'pg_trgm'];
+    mocks.untrustedExtensions = ['postgis'];
+
+    await expect(service.reset('proj_1', 'dev', { force: true, no_migrate: true }, context))
+      .rejects.toThrow(/including postgis, which PostgreSQL does not mark trusted/);
+
+    expect(mocks.statements.some((s) => s.startsWith('DROP SCHEMA'))).toBe(false);
+    expect(mocks.statements.some((s) => s.startsWith('CREATE EXTENSION'))).toBe(false);
   });
 
   it('grants the declared roles their schema and default privileges again', async () => {

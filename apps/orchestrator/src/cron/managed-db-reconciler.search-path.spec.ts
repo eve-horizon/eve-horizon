@@ -128,6 +128,7 @@ function createService(tenant: ReturnType<typeof buildTenant>, managedDbOverride
     markTenantExtensionsEnabled: vi.fn().mockResolvedValue(tenant),
     markTenantDeleted: vi.fn().mockResolvedValue(true),
     listTenantRoles: vi.fn().mockResolvedValue([]),
+    listOtherTenantsHoldingNames: vi.fn().mockResolvedValue([]),
     upsertTenantRole: vi.fn().mockImplementation(async (input: Record<string, unknown>) => ({ id: 'mdbr_new', ...input })),
     updateTenantRoleGrants: vi.fn().mockResolvedValue(null),
     updateTenantRoleCredentialSecretRef: vi.fn().mockResolvedValue(null),
@@ -314,6 +315,7 @@ describe.skipIf(!testDbUrl)('a tenant database that shadows built-ins (real Post
     Object.assign(service, {
       managedDb: {
         upsertTenantRole: vi.fn().mockImplementation(async (input: Record<string, unknown>) => input),
+        listOtherTenantsHoldingNames: vi.fn().mockResolvedValue([]),
       },
     });
     return service as unknown as {

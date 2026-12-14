@@ -97,6 +97,7 @@ function createService(tenant: ReturnType<typeof buildTenant>, managedDbOverride
     markTenantExtensionsEnabled: vi.fn().mockResolvedValue(tenant),
     markTenantDeleted: vi.fn().mockResolvedValue(true),
     listTenantRoles: vi.fn().mockResolvedValue([]),
+    listOtherTenantsHoldingNames: vi.fn().mockResolvedValue([]),
     upsertTenantRole: vi.fn().mockImplementation(async (input: Record<string, unknown>) => ({ id: 'mdbr_new', ...input })),
     updateTenantRoleGrants: vi.fn().mockResolvedValue(null),
     updateTenantRoleCredentialSecretRef: vi.fn().mockResolvedValue(null),

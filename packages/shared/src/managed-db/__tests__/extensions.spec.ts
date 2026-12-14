@@ -2,10 +2,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   getManagedDbExtensionValidationError,
   getSupportedExtensionDefinition,
+  isUntrustedManagedDbExtension,
+  managedDbTenantNeverHandedOver,
   normalizeManagedDbExtensions,
   parseEnabledPreloadExtensions,
   quotePostgresIdentifier,
   sharedPreloadLibrariesContains,
+  untrustedManagedDbExtensionError,
 } from '../extensions.js';
 
 describe('managed DB extension registry', () => {
@@ -59,9 +62,11 @@ describe('managed DB extension registry', () => {
 
 /**
  * Eve installs a tenant's extensions as its platform login, inside the
- * tenant's own database, into "public", which the tenant can write. An
- * extension PostgreSQL does not mark trusted has an install script nobody
- * vouches for in that setting, so it is refused unless the platform opts in.
+ * tenant's own database, into "public", which the tenant can write once it
+ * has the database. An extension PostgreSQL does not mark trusted has an
+ * install script nobody vouches for in that setting, so Eve installs one only
+ * into a database its project has never had. Validation accepts the names;
+ * the deploy and the reconciler decide by the tenant's record.
  */
 describe('extensions PostgreSQL does not mark trusted', () => {
   const OPT_IN = 'EVE_MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS';
@@ -70,28 +75,43 @@ describe('extensions PostgreSQL does not mark trusted', () => {
     delete process.env[OPT_IN];
   });
 
-  it('refuses postgis and pgvector, naming the opt-in', () => {
-    for (const extension of ['postgis', 'pgvector']) {
-      const error = getManagedDbExtensionValidationError(extension);
-      expect(error).toMatch(/not marked trusted/);
-      expect(error).toContain(`${OPT_IN}=true`);
+  it('accepts postgis and pgvector in a manifest, with or without the opt-in', () => {
+    for (const value of [undefined, '', '1', 'true']) {
+      if (value === undefined) delete process.env[OPT_IN];
+      else process.env[OPT_IN] = value;
+      expect(getManagedDbExtensionValidationError('postgis')).toBeNull();
+      expect(getManagedDbExtensionValidationError('pgvector')).toBeNull();
     }
+  });
+
+  it('knows which declarable extensions are untrusted', () => {
+    expect(isUntrustedManagedDbExtension('postgis')).toBe(true);
+    expect(isUntrustedManagedDbExtension('pgvector')).toBe(true);
+    for (const extension of ['pg_trgm', 'btree_gist', 'hstore', 'citext', 'pg_cron'] as const) {
+      expect(isUntrustedManagedDbExtension(extension)).toBe(false);
+    }
+  });
+
+  it('counts a database as never handed over only when its record says so', () => {
+    expect(managedDbTenantNeverHandedOver({ credential_secret_ref: null, ready_at: null })).toBe(true);
+    expect(managedDbTenantNeverHandedOver({ credential_secret_ref: 'postgres://u:p@h/db', ready_at: null })).toBe(false);
+    expect(managedDbTenantNeverHandedOver({ credential_secret_ref: null, ready_at: new Date() })).toBe(false);
+    // A record without the fields is treated as in use.
+    expect(managedDbTenantNeverHandedOver({})).toBe(false);
+    expect(managedDbTenantNeverHandedOver({ credential_secret_ref: null })).toBe(false);
+  });
+
+  it('explains the refusal: new databases only, and the dangerous opt-in by name', () => {
+    const error = untrustedManagedDbExtensionError('postgis');
+    expect(error).toMatch(/not marked trusted/);
+    expect(error).toMatch(/only into a new database/);
+    expect(error).toContain(`${OPT_IN}=true`);
+    expect(error).toMatch(/dangerous/);
   });
 
   it('accepts the trusted core extensions as before', () => {
     for (const extension of ['pg_trgm', 'btree_gist', 'hstore', 'citext']) {
       expect(getManagedDbExtensionValidationError(extension)).toBeNull();
     }
-  });
-
-  it('accepts untrusted extensions only when the opt-in is exactly "true"', () => {
-    for (const value of ['1', 'yes', 'TRUE ', '']) {
-      process.env[OPT_IN] = value;
-      expect(getManagedDbExtensionValidationError('postgis')).toMatch(/not marked trusted/);
-    }
-
-    process.env[OPT_IN] = 'true';
-    expect(getManagedDbExtensionValidationError('postgis')).toBeNull();
-    expect(getManagedDbExtensionValidationError('pgvector')).toBeNull();
   });
 });

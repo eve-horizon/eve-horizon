@@ -304,6 +304,37 @@ export function managedDbQueries(db: Db) {
       `;
     },
 
+    /**
+     * Other tenants, not yet fully deleted (one being torn down still has its
+     * database), that hold a database of this name, or a login of this name
+     * as their owner, a declared role or a schema owner. Names come from the
+     * environment, so a second managed DB service in one environment would
+     * get another tenant's; a crafted role name can match another's login.
+     */
+    async listOtherTenantsHoldingNames(
+      tenantId: string,
+      names: { dbName: string | null; login: string },
+    ): Promise<ManagedDbTenant[]> {
+      return db<ManagedDbTenant[]>`
+        SELECT t.* FROM managed_db_tenants t
+        WHERE t.id <> ${tenantId}
+          AND t.status <> 'deleted'
+          AND (
+            t.db_name = ${names.dbName}
+            OR t.db_user = ${names.login}
+            OR EXISTS (
+              SELECT 1 FROM managed_db_tenant_roles r
+              WHERE r.tenant_id = t.id AND r.db_user = ${names.login}
+            )
+            OR EXISTS (
+              SELECT 1 FROM managed_db_tenant_schema_owners s
+              WHERE s.tenant_id = t.id AND s.db_user = ${names.login}
+            )
+          )
+        ORDER BY t.created_at ASC
+      `;
+    },
+
     async listTenantsByEnv(envId: string): Promise<ManagedDbTenant[]> {
       return db<ManagedDbTenant[]>`
         SELECT * FROM managed_db_tenants

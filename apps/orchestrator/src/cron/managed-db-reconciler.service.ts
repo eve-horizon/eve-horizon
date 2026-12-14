@@ -35,6 +35,7 @@ import {
   normalizeManagedDbExtensions,
   quotePostgresIdentifier,
   sharedPreloadLibrariesContains,
+  managedDbTenantNeverHandedOver,
   untrustedManagedDbExtensionError,
   untrustedManagedDbExtensionsAllowed,
   buildManagedDbRoleGrantSql,
@@ -214,6 +215,7 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     desired_extensions: string[];
     enabled_extensions: string[];
     desired_roles: ManagedDbRoleDeclaration[];
+    ready_at?: Date | string | null;
     deleted_at?: Date | string | null;
     updated_at?: Date | string | null;
     last_error_code?: string | null;
@@ -314,6 +316,8 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
       desired_extensions: string[];
       enabled_extensions: string[];
       desired_roles: ManagedDbRoleDeclaration[];
+      credential_secret_ref?: string | null;
+      ready_at?: Date | string | null;
     },
     token: string,
   ): Promise<void> {
@@ -335,9 +339,15 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
       includeDisabledProviderGated: true,
     });
     if (instance.provider === 'local') {
+      await this.assertTenantNamesFree(tenant);
       const connectionUrl = await this.provisionLocalDb(instance, tenant);
       if (desiredExtensions.length > 0) {
-        await this.installTenantExtensions(instance, tenant, desiredExtensions);
+        // A retry after a failure provisions again, so "provisioning" alone
+        // does not mean new: the tenant's record says whether its project
+        // has ever had the database.
+        await this.installTenantExtensions(instance, tenant, desiredExtensions, {
+          newDatabase: managedDbTenantNeverHandedOver(tenant),
+        });
         await this.managedDb.markTenantExtensionsEnabled(
           tenant.id,
           token,
@@ -393,7 +403,8 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
         `[managed-db-reconciler] Installing extension(s) for tenant ${tenant.id}: ` +
         missingExtensions.join(', '),
       );
-      await this.installTenantExtensions(instance, tenant, missingExtensions);
+      // A tenant being modified is in use.
+      await this.installTenantExtensions(instance, tenant, missingExtensions, { newDatabase: false });
       await this.managedDb.markTenantExtensionsEnabled(
         tenant.id,
         token,
@@ -519,7 +530,20 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     // deleted while it was being provisioned has a database but none yet.
     const instance = await this.managedDb.findInstanceById(tenant.instance_id);
     if (instance && (instance.provider === 'local' || tenant.provider_tenant_id?.startsWith('local:'))) {
-      await this.deleteLocalDb(instance, tenant);
+      // An environment that got two tenants before Eve refused that has one
+      // database between them: dropping it by name would take the other's.
+      const holders = (await this.managedDb.listOtherTenantsHoldingNames(tenant.id, {
+        dbName: tenant.db_name,
+        login: tenant.db_user,
+      })).filter((holder) => holder.deleted_at === null);
+      if (holders.length > 0) {
+        this.logger.warn(
+          `[managed-db-reconciler] Tenant ${tenant.id}: database "${tenant.db_name}" and login "${tenant.db_user}" ` +
+          `are also held by tenant ${holders.map((holder) => holder.id).join(', ')}, so they were kept`,
+        );
+      } else {
+        await this.deleteLocalDb(instance, tenant);
+      }
     }
 
     await this.managedDb.markTenantDeleted(tenant.id);
@@ -678,6 +702,10 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     },
     tenant: { id: string; db_name: string; db_user: string },
     requestedExtensions: SupportedExtension[],
+    opts: {
+      /** The database has never been handed to its project (see managedDbTenantNeverHandedOver). */
+      newDatabase: boolean;
+    },
   ): Promise<void> {
     const needsTenantConnection = requestedExtensions.some(
       (extension) => getSupportedExtensionDefinition(extension).installScope === 'tenant_db',
@@ -687,6 +715,8 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     );
     const tenantSql = needsTenantConnection ? this.connectToTenantDb(instance, tenant) : null;
     const instanceSql = needsInstanceConnection ? this.connectToInstance(instance) : null;
+    // Read once, from the tenant database, before the first untrusted install.
+    let strangers: string[] | null = null;
 
     try {
       for (const extension of requestedExtensions) {
@@ -743,25 +773,42 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
           }
         }
 
-        // An untrusted extension's script would run as this login in the
-        // tenant's "public" (see untrustedManagedDbExtensionError). One that
-        // is already installed runs nothing: CREATE ... IF NOT EXISTS skips it.
+        // An untrusted extension's script runs as this login in the tenant's
+        // "public" (see untrustedManagedDbExtensionError). It is safe only in
+        // a database its project has never had, and only if the database
+        // itself agrees (tenantDbStrangers finds no one else's hand in it).
+        // One that is already installed runs nothing: CREATE ... IF NOT
+        // EXISTS skips it.
         if (
           definition.installScope === 'tenant_db' &&
           available.installed_version === null &&
           available.trusted !== true
         ) {
-          if (!untrustedManagedDbExtensionsAllowed()) {
+          strangers ??= opts.newDatabase ? await this.tenantDbStrangers(sql) : [];
+          if (opts.newDatabase && strangers.length === 0) {
+            this.logger.log(
+              `[managed-db-reconciler] Installing untrusted extension "${definition.extname}" into tenant ` +
+              `${tenant.id}, whose database its project has never had`,
+            );
+          } else if (untrustedManagedDbExtensionsAllowed()) {
+            this.logger.warn(
+              `[managed-db-reconciler] Installing untrusted extension "${definition.extname}" into tenant ` +
+              `${tenant.id}, a database in use, because ${MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS_ENV}=true`,
+            );
+          } else if (opts.newDatabase) {
+            throw new ManagedDbProvisioningError(
+              'provider_unsupported',
+              `Managed DB tenant ${tenant.id} has never been handed over, but its database is not untouched ` +
+              `(${strangers.join('; ')}), so Eve will not install "${extension}" into it. ` +
+              `${untrustedManagedDbExtensionError(extension)}`,
+            );
+          } else {
             throw new ManagedDbProvisioningError(
               'provider_unsupported',
               `${untrustedManagedDbExtensionError(extension)} ` +
               `(Postgres extname "${definition.extname}" on instance ${instance.id}, tenant ${tenant.id})`,
             );
           }
-          this.logger.warn(
-            `[managed-db-reconciler] Installing untrusted extension "${definition.extname}" into tenant ` +
-            `${tenant.id} because ${MANAGED_DB_ALLOW_UNTRUSTED_EXTENSIONS_ENV}=true`,
-          );
         }
 
         // A tenant database's extensions go into "public", by name (the
@@ -819,6 +866,105 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     url.pathname = `/${tenant.db_name}`;
 
     return url.toString();
+  }
+
+  /**
+   * A tenant's database and login are named after its environment, so a
+   * second managed DB service in one environment would get another tenant's
+   * database and login: provisioning it would reset that tenant's owner
+   * password and take its database for a new one. Refuse instead. The same
+   * goes for a login another tenant holds as a declared role.
+   */
+  private async assertTenantNamesFree(tenant: { id: string; db_name: string; db_user: string }): Promise<void> {
+    const [holder] = await this.managedDb.listOtherTenantsHoldingNames(tenant.id, {
+      dbName: tenant.db_name,
+      login: tenant.db_user,
+    });
+    if (holder) {
+      throw new ManagedDbProvisioningError(
+        'name_in_use',
+        `Managed DB tenant ${tenant.id} would use database "${tenant.db_name}" and login "${tenant.db_user}", ` +
+        `which tenant ${holder.id} (service "${holder.service_name}", ${holder.status}) holds. ` +
+        `Eve gives an environment one managed database: declare one managed_db service per environment.`,
+      );
+    }
+  }
+
+  /**
+   * A declared role's login is `<owner>-<role>`, cut to a hash when long, so
+   * a crafted role name can come out as another tenant's login (or this
+   * tenant's owner). ensureLocalRoleLogin takes over a login that exists, so
+   * refuse one that any tenant holds before it can.
+   */
+  private async assertRoleLoginFree(
+    tenant: { id: string; db_user: string },
+    roleName: string,
+    roleUser: string,
+  ): Promise<void> {
+    const [holder] = roleUser === tenant.db_user
+      ? [{ id: tenant.id }]
+      : await this.managedDb.listOtherTenantsHoldingNames(tenant.id, { dbName: null, login: roleUser });
+    if (holder) {
+      throw new ManagedDbProvisioningError(
+        'name_in_use',
+        `Managed DB role "${roleName}" of tenant ${tenant.id} would log in as "${roleUser}", which tenant ` +
+        `${holder.id} already holds. Choose another role name.`,
+      );
+    }
+  }
+
+  /**
+   * What, besides this login and superusers, has a hand in the connected
+   * database: owners of objects in it (every per-database catalog with an
+   * owner, so an object given to pg_database_owner, which leaves no
+   * pg_shdepend row, shows too; the "public" schema itself is that role's by
+   * default), sessions in it, and settings made on it. Empty means nothing of
+   * anyone else's can be on an extension script's path. Objects copied from
+   * the template keep their owners, so a plant in template1 shows too.
+   */
+  private async tenantDbStrangers(sql: Db): Promise<string[]> {
+    const rows = await sql<{ detail: string }[]>`
+      SELECT DISTINCT 'objects owned by "' || r.rolname || '"' AS detail
+      FROM (
+        SELECT nspowner AS owner FROM pg_catalog.pg_namespace WHERE nspname <> 'public'
+        UNION ALL SELECT relowner FROM pg_catalog.pg_class
+        UNION ALL SELECT proowner FROM pg_catalog.pg_proc
+        UNION ALL SELECT typowner FROM pg_catalog.pg_type
+        UNION ALL SELECT oprowner FROM pg_catalog.pg_operator
+        UNION ALL SELECT opcowner FROM pg_catalog.pg_opclass
+        UNION ALL SELECT opfowner FROM pg_catalog.pg_opfamily
+        UNION ALL SELECT collowner FROM pg_catalog.pg_collation
+        UNION ALL SELECT conowner FROM pg_catalog.pg_conversion
+        UNION ALL SELECT cfgowner FROM pg_catalog.pg_ts_config
+        UNION ALL SELECT dictowner FROM pg_catalog.pg_ts_dict
+        UNION ALL SELECT lanowner FROM pg_catalog.pg_language
+        UNION ALL SELECT extowner FROM pg_catalog.pg_extension
+        UNION ALL SELECT srvowner FROM pg_catalog.pg_foreign_server
+        UNION ALL SELECT fdwowner FROM pg_catalog.pg_foreign_data_wrapper
+        UNION ALL SELECT stxowner FROM pg_catalog.pg_statistic_ext
+        UNION ALL SELECT evtowner FROM pg_catalog.pg_event_trigger
+        UNION ALL SELECT defaclrole FROM pg_catalog.pg_default_acl
+        UNION ALL SELECT pubowner FROM pg_catalog.pg_publication
+        UNION ALL SELECT lomowner FROM pg_catalog.pg_largeobject_metadata
+      ) o
+      JOIN pg_catalog.pg_roles r ON r.oid = o.owner
+      WHERE r.rolname <> CURRENT_USER AND NOT r.rolsuper
+      UNION
+      SELECT DISTINCT 'a session of "' || r.rolname || '"'
+      FROM pg_catalog.pg_stat_activity a
+      JOIN pg_catalog.pg_roles r ON r.oid = a.usesysid
+      WHERE a.datname = pg_catalog.current_database()
+        AND a.pid <> pg_catalog.pg_backend_pid()
+        AND r.rolname <> CURRENT_USER
+        AND NOT r.rolsuper
+      UNION
+      SELECT 'settings made on the database'
+      FROM pg_catalog.pg_db_role_setting s
+      WHERE s.setrole = 0
+        AND s.setdatabase = (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
+      ORDER BY 1
+    `;
+    return rows.map((row) => row.detail);
   }
 
   /**
@@ -985,6 +1131,7 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
         const roleUser = generateManagedDbRoleUser(tenant.db_user, role.name);
         const password = crypto.randomBytes(16).toString('hex');
         const schema = managedDbRoleOwnedSchema(role);
+        await this.assertRoleLoginFree(tenant, role.name, roleUser);
         await this.ensureLocalRoleLogin(adminSql, roleUser, password, connectionLimitFor(tenant.class));
         if (schema !== null) {
           // CONNECT, and the platform login's membership (as for the owner

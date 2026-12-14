@@ -72,6 +72,7 @@ function createService(tenant: ReturnType<typeof deletingTenant>, overrides: Rec
     failOperation: vi.fn().mockResolvedValue({ ...tenant, status: 'failed' }),
     markTenantDeleted: vi.fn().mockResolvedValue(true),
     listTenantRoles: vi.fn().mockResolvedValue([]),
+    listOtherTenantsHoldingNames: vi.fn().mockResolvedValue([]),
     deleteTenantRoles: vi.fn().mockResolvedValue(0),
     findTenantById: vi.fn().mockResolvedValue(tenant),
     ...overrides,
@@ -173,6 +174,36 @@ describe('ManagedDbReconcilerService tenant drop', () => {
     expect(adminSql.statements).toContain(`DROP DATABASE IF EXISTS "${DB}"`);
     expect(managedDb.markTenantDeleted).toHaveBeenCalledWith('mdbt_1');
     expect(environments.findById).not.toHaveBeenCalledWith(null);
+  });
+
+  it('keeps a database and login another live tenant also holds, and still marks this one deleted', async () => {
+    // An environment that got two tenants before Eve refused a second
+    // managed_db service has one database between them.
+    const adminSql = createFakeSql();
+    const { service, managedDb } = createService(deletingTenant(), {
+      listOtherTenantsHoldingNames: vi.fn().mockResolvedValue([{ id: 'mdbt_0', status: 'ready', deleted_at: null }]),
+    });
+    vi.spyOn(service as any, 'connectToInstance').mockReturnValue(adminSql);
+
+    await service.reconcile();
+
+    expect(adminSql.statements.filter((statement) => statement.startsWith('DROP'))).toEqual([]);
+    expect(managedDb.markTenantDeleted).toHaveBeenCalledWith('mdbt_1');
+  });
+
+  it('drops them when the other tenant holding them is being deleted too', async () => {
+    const adminSql = createFakeSql();
+    const { service, managedDb } = createService(deletingTenant(), {
+      listOtherTenantsHoldingNames: vi.fn().mockResolvedValue([
+        { id: 'mdbt_0', status: 'deleting', deleted_at: new Date() },
+      ]),
+    });
+    vi.spyOn(service as any, 'connectToInstance').mockReturnValue(adminSql);
+
+    await service.reconcile();
+
+    expect(adminSql.statements).toContain(`DROP DATABASE IF EXISTS "${DB}"`);
+    expect(managedDb.markTenantDeleted).toHaveBeenCalledWith('mdbt_1');
   });
 
   // An environment deleted while its tenant is being provisioned (or

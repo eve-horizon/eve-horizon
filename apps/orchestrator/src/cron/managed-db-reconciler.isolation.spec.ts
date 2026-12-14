@@ -101,6 +101,7 @@ function createService(tenants: Array<ReturnType<typeof buildTenant>>, overrides
     failOperation: vi.fn().mockResolvedValue({ ...tenants[0], status: 'failed' }),
     markTenantExtensionsEnabled: vi.fn().mockResolvedValue(tenants[0]),
     listTenantRoles: vi.fn().mockResolvedValue([]),
+    listOtherTenantsHoldingNames: vi.fn().mockResolvedValue([]),
     upsertTenantRole: vi.fn().mockImplementation(async (input: Record<string, unknown>) => ({ id: 'mdbr_new', ...input })),
     updateTenantRoleGrants: vi.fn().mockResolvedValue(null),
     deleteTenantRole: vi.fn().mockResolvedValue(true),
