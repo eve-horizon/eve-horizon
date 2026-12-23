@@ -287,3 +287,44 @@ describe('runner routes: findings for rules the runner applies', () => {
       .rejects.toBeInstanceOf(BadRequestException);
   });
 });
+
+describe('runner routes: a job that keeps its lifecycle only (hints.log)', () => {
+  const SECRET = 'the-private-words';
+  beforeEach(() => {
+    m.jobs['shop-1'].hints = { thread_id: 'thr_chat', log: 'lifecycle' };
+  });
+
+  it('drops the content of log rows an older runner, or job code with its token, sends', async () => {
+    const { controller: c } = controller();
+    await c.appendLogs('shop-1', 'att-a', 'Bearer token-a', { entries: [
+      { type: 'event', content: { seq: 3, kind: 'tool_use', tool: 'Read', raw: { input: SECRET } } },
+      { type: 'system_error', content: { content: SECRET } },
+      { type: 'new_kind_of_row', content: { text: SECRET } },
+    ] });
+    expect(m.logs.map(({ type, content }) => ({ type, content }))).toEqual([
+      { type: 'event', content: { seq: 3, kind: 'tool_use', tool: 'Read', raw: {} } },
+      { type: 'system_error', content: {} },
+      { type: 'event', content: {} },
+    ]);
+  });
+
+  it('keeps the outcome, usage and eve.status of a result, and drops the rest', async () => {
+    const { controller: c } = controller();
+    await c.pushResult('shop-1', 'att-a', 'Bearer token-a', {
+      success: false, exit_code: 1, error: SECRET, result_text: SECRET, stdout: SECRET, stderr: SECRET, token_input: 11, token_output: 7,
+      result_json: { eve: { status: 'failed', summary: SECRET } },
+    });
+    expect(m.results.get('att-a')).toEqual({
+      success: false, exit_code: 1, error: 'job_failed: The job failed', token_input: 11, token_output: 7, result_json: { eve: { status: 'failed' } },
+    });
+  });
+
+  it('posts no message, neither to the coordination thread nor to chat', async () => {
+    const { controller: c } = controller();
+    await expect(c.createThreadMessage('shop-1', 'att-a', 'Bearer token-a', { thread_id: 'thr_coord', body: SECRET }))
+      .rejects.toBeInstanceOf(ForbiddenException);
+    await expect(c.createThreadMessage('shop-1', 'att-a', 'Bearer token-a', { thread_id: 'thr_chat', body: SECRET, chat_progress: true }))
+      .rejects.toBeInstanceOf(ForbiddenException);
+    expect(m.messages).toEqual([]);
+  });
+});

@@ -217,7 +217,21 @@ export { rejectBrowserPathOverrides, probeBrowserRuntime, BROWSER_PATH_KEYS } fr
 export type { BrowserProbeResult } from './browser-runtime.js';
 
 export { watchJobCancellation, bindProcessCancellation, JOB_CANCELLED, type JobCancellationMonitor } from './job-cancellation.js';
-export { cleanupAttemptWorkspace } from './workspace-cleanup.js';
+export { cleanupAttemptWorkspace, dropHarnessState } from './workspace-cleanup.js';
+
+// `hints.log: lifecycle`: jobs that keep their lifecycle, usage and cost, and no content.
+export {
+  LOG_LIFECYCLE,
+  LifecycleOnlyAttempts,
+  isLifecycleFailureCode,
+  keepsLifecycleOnly,
+  lifecycleFailure,
+  lifecycleLogEntry,
+  lifecycleResult,
+  lifecycleResultJson,
+  lifecycleRunnerReport,
+  type LifecycleFailureCode,
+} from './log-lifecycle.js';
 
 // Runner pod isolation and placement (service account, token mount, node pool).
 export {

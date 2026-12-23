@@ -126,6 +126,40 @@ describe('WorkflowDefinitionSchema', () => {
   });
 });
 
+describe('hints.log', () => {
+  const manifest = (workflow: Record<string, unknown>, defaults?: Record<string, unknown>) => ManifestSchema.safeParse({
+    name: 'letters',
+    workflows: { triage: { steps: [{ agent: { prompt: 'Sort the letters' } }], ...workflow } },
+    ...(defaults ? { 'x-eve': { defaults } } : {}),
+  });
+  const issue = (result: ReturnType<typeof manifest>) => result.error?.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
+
+  it('accepts lifecycle beside other hints', () => {
+    const result = manifest({ hints: { log: 'lifecycle', permission_policy: 'never', max_cost: { currency: 'usd', amount: 2 } } });
+    expect(result.success).toBe(true);
+    expect(result.data?.workflows?.triage.hints).toEqual({ log: 'lifecycle', permission_policy: 'never', max_cost: { currency: 'usd', amount: 2 } });
+  });
+
+  it('refuses any other value, so a misspelt setting never means full logs', () => {
+    for (const log of ['lifecyle', 'Lifecycle', 'full', '', null, true, ['lifecycle']]) {
+      expect(issue(manifest({ hints: { log } }))).toBe('workflows.triage.hints.log: hints.log takes one value, "lifecycle"; leave it out to keep full logs');
+    }
+  });
+
+  it('refuses it where it would have no effect: on a step, and in the project defaults', () => {
+    const step = { agent: { prompt: 'Sort the letters' }, hints: { log: 'lifecycle' } };
+    expect(issue(manifest({ steps: [step] }))).toBe('workflows.triage.steps.0.hints.log: log applies to a whole workflow; set it in workflows.<name>.hints');
+    expect(issue(manifest({}, { hints: { log: 'lifecycle' } }))).toBe('x-eve.defaults.hints.log: log applies to a whole workflow; set it in workflows.<name>.hints');
+  });
+
+  it('leaves other step and default hints as they were', () => {
+    const result = manifest({ steps: [{ agent: { prompt: 'x' }, hints: { max_tokens: 5 } }] }, { hints: { max_tokens: 5 } });
+    expect(result.success).toBe(true);
+    expect(result.data?.workflows?.triage.steps?.[0].hints).toBeUndefined();
+    expect(result.data?.['x-eve']?.defaults?.hints).toEqual({ max_tokens: 5 });
+  });
+});
+
 describe('workflow step execution helper', () => {
   it('parses script object and run shorthand steps', () => {
     expect(getScriptConfig({ script: { run: 'echo setup', timeout_seconds: 30 } })).toEqual({

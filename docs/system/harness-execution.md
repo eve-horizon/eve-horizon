@@ -708,6 +708,10 @@ All harness output is logged to the `execution_logs` table:
 | `claude_auth_failed` | Structured Claude auth failure with selected key/scope/class |
 | `codex_auth_selected` | Redacted Codex/Code credential selection (source, secret key name, scope) |
 
+A job of a workflow with `hints.log: lifecycle` logs the same rows without their
+content (`packages/shared/src/invoke/log-lifecycle.ts`): see
+[workflows.md](./workflows.md#private-content).
+
 ## Docker Entrypoint Responsibilities
 
 The worker container entrypoint (`docker/worker/entrypoint.sh`) runs before the worker process:

@@ -91,6 +91,7 @@ The worker prepares everything:
 | `relay` | The job's and parent's hints and the threads they name, for the message relay. |
 | `chat` | For a chat job (label `chat`, a `thread_id` hint): its chat thread, for `eve-message` progress. The final reply is delivered by the orchestrator from the attempt's result text, wherever the job ran. |
 | `script.*` | For a step: command, timeout, repo, env name and namespace, env overrides and the reserved-name decision, app-link env, toolchains. |
+| `agent.invocation.log` / `script.log` | `lifecycle` for a workflow that sets `hints.log`: the runner drops content from its rows and result before it pushes them ([workflows.md](./workflows.md#private-content)). |
 
 ## Secrets
 

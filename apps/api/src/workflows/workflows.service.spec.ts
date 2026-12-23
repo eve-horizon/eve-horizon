@@ -197,6 +197,32 @@ workflows:
       expect((stepJob?.hints as Record<string, unknown>).permission_policy).toBeUndefined();
     });
 
+    it("puts the workflow's hints.log on the root and every step job, whatever the invocation input says", async () => {
+      const service = createService(`
+name: test
+services:
+  api:
+    image: test:latest
+workflows:
+  sort-letters:
+    hints:
+      log: lifecycle
+    steps:
+      - name: fetch
+        script:
+          run: "./fetch"
+      - name: sort
+        depends_on: [fetch]
+        agent:
+          prompt: "Sort the letters"
+`);
+
+      await service.invoke('proj_test123', 'sort-letters', { input: { log: 'full', hints: { log: 'full' } } });
+
+      expect(allCreatedJobs.map((job) => job.step_name)).toEqual([null, 'fetch', 'sort']);
+      expect(allCreatedJobs.map((job) => (job.hints as Record<string, unknown>).log)).toEqual(['lifecycle', 'lifecycle', 'lifecycle']);
+    });
+
     it('materializes mixed script and agent workflows with dependency wiring', async () => {
       const service = createService(`
 name: test

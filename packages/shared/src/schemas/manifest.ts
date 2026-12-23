@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { GitShaSchema } from './common.js';
 import { PackEntrySchema } from './pack.js';
 import { PipelineDefinitionSchema } from './pipeline.js';
-import { WorkflowDefinitionSchema } from './workflow.js';
+import { HintsWithoutLogSchema, WorkflowDefinitionSchema } from './workflow.js';
 import { SecretValidationResultSchema } from './secret.js';
 import {
   ManifestGitDefaultsSchema,
@@ -432,6 +432,7 @@ export const ManifestDefaultsSchema = z
     harness_preference: z.array(z.string()).optional(),
     git: ManifestGitDefaultsSchema.optional(),
     workspace: ManifestWorkspaceDefaultsSchema.optional(),
+    hints: HintsWithoutLogSchema.optional(),
   })
   .passthrough();
 

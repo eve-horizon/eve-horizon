@@ -104,6 +104,11 @@ export class EveMessageRelay {
     private chatContext: ChatDeliveryContext | null = null,
   ) {}
 
+  /** A relay with nowhere to deliver, for a job whose words go nowhere (`hints.log: lifecycle`). */
+  static off(jobId: string): EveMessageRelay {
+    return new EveMessageRelay(null as never, jobId, null, null, null);
+  }
+
   /** Feed a raw text line (from harness stdout or extracted text content). */
   async processLine(line: string): Promise<void> {
     const trimmed = line.trim();

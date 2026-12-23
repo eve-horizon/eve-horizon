@@ -6,6 +6,9 @@ import {
   type AttemptResponse,
   type AttemptListResponse,
   type LogsResponse,
+  keepsLifecycleOnly,
+  lifecycleLogEntry,
+  lifecycleResultJson,
 } from '@eve/shared';
 
 /**
@@ -146,14 +149,21 @@ export class AttemptsService {
    * Append a log entry to an attempt (internal API for workers)
    */
   async appendLog(attemptId: string, logType: string, content: Record<string, unknown>): Promise<void> {
-    // Verify attempt exists in job_attempts table
-    const [attempt] = await this.db<{ id: string }[]>`
-      SELECT id FROM job_attempts WHERE id = ${attemptId}::uuid
+    const entry = await this.attemptKeepsLifecycleOnly(attemptId)
+      ? lifecycleLogEntry(logType, content)
+      : { type: logType, content };
+    await this.logs.appendLog(attemptId, entry.type, entry.content);
+  }
+
+  /** Whether the attempt's job keeps its lifecycle only (its workflow's `hints.log`). 404 when there is no such attempt. */
+  private async attemptKeepsLifecycleOnly(attemptId: string): Promise<boolean> {
+    const [attempt] = await this.db<{ hints: Record<string, unknown> | null }[]>`
+      SELECT j.hints FROM job_attempts a JOIN jobs j ON j.id = a.job_id WHERE a.id = ${attemptId}::uuid
     `;
     if (!attempt) {
       throw new NotFoundException(`Attempt ${attemptId} not found`);
     }
-    await this.logs.appendLog(attemptId, logType, content);
+    return keepsLifecycleOnly(attempt.hints);
   }
 
   /**
@@ -165,9 +175,10 @@ export class AttemptsService {
     data: { status?: string; result_json?: Record<string, unknown>; result_summary?: string }
   ): Promise<void> {
     const status = data.status ?? null;
+    const lifecycleOnly = await this.attemptKeepsLifecycleOnly(attemptId);
     // Use db.json() to properly serialize JSONB, not JSON.stringify
-    const resultJson = data.result_json ?? null;
-    const resultSummary = data.result_summary ?? null;
+    const resultJson = (lifecycleOnly ? lifecycleResultJson(data.result_json) : data.result_json) ?? null;
+    const resultSummary = lifecycleOnly ? null : data.result_summary ?? null;
 
     // Determine if we should set ended_at
     const isTerminal = status === 'succeeded' || status === 'failed' || status === 'cancelled';

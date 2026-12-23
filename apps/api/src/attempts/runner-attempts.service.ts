@@ -33,6 +33,9 @@ import {
   codexAccountIdOf,
   codexApiKeyOf,
   generateEventId,
+  keepsLifecycleOnly,
+  lifecycleLogEntry,
+  lifecycleRunnerReport,
   projectThreadId,
   verifiedCodexAccountId,
   type Jwks,
@@ -104,17 +107,31 @@ export class RunnerAttemptsService {
     return payload;
   }
 
-  async appendLogs(attemptId: string, entries: unknown): Promise<void> {
+  /**
+   * Whether the job keeps its lifecycle only (its workflow's `hints.log`). The
+   * runner has already dropped the content; these routes drop it again, since
+   * job code holds the same token and an older runner image may not know the
+   * setting.
+   */
+  private async jobKeepsLifecycleOnly(token: JobTokenPayload): Promise<boolean> {
+    return keepsLifecycleOnly((await this.jobs.findById(token.job_id))?.hints);
+  }
+
+  async appendLogs(token: JobTokenPayload, attemptId: string, entries: unknown): Promise<void> {
     if (!Array.isArray(entries) || entries.length > MAX_LOG_ENTRIES) {
       throw new BadRequestException(`entries must be an array of at most ${MAX_LOG_ENTRIES}`);
     }
     const logs = executionLogQueries(this.db);
+    const lifecycleOnly = await this.jobKeepsLifecycleOnly(token);
     for (const entry of entries as Array<{ type?: unknown; content?: unknown }>) {
       if (typeof entry?.type !== 'string' || !entry.type || entry.type.length > 100
         || !entry.content || typeof entry.content !== 'object' || Array.isArray(entry.content)) {
         throw new BadRequestException('each entry needs a type and a content object');
       }
-      await logs.appendLog(attemptId, entry.type, entry.content as Record<string, unknown>);
+      const { type, content } = lifecycleOnly
+        ? lifecycleLogEntry(entry.type, entry.content)
+        : { type: entry.type, content: entry.content as Record<string, unknown> };
+      await logs.appendLog(attemptId, type, content);
     }
   }
 
@@ -192,6 +209,7 @@ export class RunnerAttemptsService {
    * A message on the job's own chat thread or its parent's coordination
    * thread. It is posted as the job's own agent (its assignee, else the job):
    * the actor the body names is ignored, since job code holds the same token.
+   * A job that keeps its lifecycle only relays nothing.
    */
   async createThreadMessage(token: JobTokenPayload, body: Record<string, unknown>): Promise<void> {
     const threadId = body.thread_id;
@@ -199,7 +217,10 @@ export class RunnerAttemptsService {
     if (typeof threadId !== 'string' || typeof text !== 'string' || !text || text.length > MAX_THREAD_MESSAGE) {
       throw new BadRequestException('thread_id and a body of at most 16 KiB are required');
     }
-    const job = await this.jobs.findById(token.job_id) as { assignee?: string | null } | null;
+    const job = await this.jobs.findById(token.job_id) as { assignee?: string | null; hints?: unknown } | null;
+    if (keepsLifecycleOnly(job?.hints)) {
+      throw new ForbiddenException('This job keeps its lifecycle only (hints.log), so its runner posts no messages');
+    }
     const agentId = job?.assignee || token.job_id;
     if (body.chat_progress === true) {
       await this.deliverChatProgress(token, threadId, text, agentId);
@@ -269,11 +290,12 @@ export class RunnerAttemptsService {
     return allowed;
   }
 
-  async recordResult(attemptId: string, result: RunnerResultReport): Promise<void> {
+  async recordResult(token: JobTokenPayload, attemptId: string, result: RunnerResultReport): Promise<void> {
     if (!result || typeof result.success !== 'boolean' || typeof result.exit_code !== 'number') {
       throw new BadRequestException('A result needs success and exit_code');
     }
-    if (!await runnerResultQueries(this.db).record(attemptId, result as unknown as Record<string, unknown>)) {
+    const recorded = await this.jobKeepsLifecycleOnly(token) ? lifecycleRunnerReport(result) : result;
+    if (!await runnerResultQueries(this.db).record(attemptId, recorded as unknown as Record<string, unknown>)) {
       throw new ConflictException(`Attempt ${attemptId} already has a result`);
     }
   }

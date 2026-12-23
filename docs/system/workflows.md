@@ -105,7 +105,7 @@ must stay inside the repository.
 | `env_overrides` | Default environment overrides applied to every step job |
 | `toolchains` | Default toolchains for steps that do not declare their own. Agent steps use this only when neither the step nor the agent config declares toolchains |
 | `db_access` | Database access level (`read_only` / `read_write`) |
-| `hints` | Merged into the root job at invocation time (gates, timeouts, harness prefs) |
+| `hints` | Merged into the root job and its step jobs at invocation time (gates, timeouts, harness prefs). `log: lifecycle` keeps private content out of the jobs' logs and results: see [Private content](#private-content) |
 | `trigger` | Event trigger for automatic invocation |
 
 ## Multi-Step Job DAG Expansion
@@ -365,6 +365,7 @@ permissions).
 | Invalid `depends_on` references | `Step '{name}' depends on unknown step '{ref}' in workflow '{workflow}'` |
 | Invalid `env_overrides` | Uses job `env_overrides` validation: uppercase keys, no reserved runtime env vars, only `${secret.KEY}` expressions, and 4 KB merged payload limit |
 | Invalid `scope` | Uses access binding scope validation: arrays for path prefixes, env DB identifiers, and Cloud FS mount ids |
+| Invalid `hints.log` | `hints.log takes one value, "lifecycle"; leave it out to keep full logs`. Also refused on a single step and in `x-eve.defaults`, since it applies to a whole workflow |
 
 ## Invocation
 
@@ -438,6 +439,82 @@ workflows:
     hints:
       gates: ["remediate:proj_abc123:staging"]
 ```
+
+### Private content
+
+A job's log normally keeps everything: each tool's input and result, the model's
+words, and the final message. For a workflow that handles private content, such
+as people's mail, set `log: lifecycle`:
+
+```yaml
+workflows:
+  sort-letters:
+    hints:
+      log: lifecycle
+    steps:
+      - name: sort
+        agent:
+          name: sorter
+```
+
+Every job of the workflow (its root, agent steps and script steps) then keeps
+what happened and drops what was said:
+
+| Kept | Dropped |
+|------|---------|
+| Start, end, exit code, durations | The prompt, the model's text and thinking |
+| Harness, model, token counts, cost, receipts | Tool inputs and results |
+| Tool names, and when each was used | The final message, and every `json-result` field but `eve.status` and what a `waiting` job wakes on |
+| `eve.status`, so the workflow finishes as usual | A script's command, stdout and stderr in its log and result |
+| A failure code with fixed words | Error text, stderr, lines the harness prints that are not events |
+
+The content is dropped in the process that runs the harness or script (the
+runner pod, or the worker or agent runtime for an inline run), before a log row,
+result or error leaves it. The API's runner routes and the orchestrator drop it
+again, which covers an older runner image and job code that uses its own token.
+What is kept is a fixed list: a row type, field or value that is not on it is
+dropped, so a harness that changes its output loses detail and leaks nothing.
+
+**Who can set it.** Only the synced manifest. Creating a job (singly or in a
+batch) with `hints.log` is refused, a PATCH keeps the job's own value and refuses
+another, and workflow input has no effect on it. `eve job show <job-id> --json`
+shows `hints.log` on a job that has it. A retried run keeps the setting it was
+started with; run the workflow again after changing the manifest.
+
+**Failures** show as a code: `job_cancelled`, `budget_exceeded`,
+`toolchain_unavailable`, `missing_secret_override`, `secrets_unavailable`,
+`resource_hydration_failed`, `workspace_failed`, `hook_failed`,
+`git_policy_failed`, `self_check_failed`, `rule_refused`, `runner_unavailable`,
+`runner_lost`, `runner_timeout`, `script_timeout`, `script_failed`,
+`spawn_failed`, `auth_failed`, `quota_exceeded`, `rate_limited`,
+`provider_overloaded`, `context_too_long`, `model_unavailable`, `model_refused`,
+`turn_limit`, `network_error`, `harness_failed` or `job_failed`. The provider
+codes are read from the harness's error output, never from the model's words.
+
+**What follows from it:**
+
+- A later step does not get this workflow's earlier results in its prompt, and a
+  step condition can test only `status`. Pass data between steps through your
+  own store.
+- `eve-message` blocks and progress updates are not relayed, to the parent's
+  thread or to chat.
+- The job's workspace is always deleted when it ends, whatever
+  `EVE_CLEANUP_WORKSPACE_ON_*` says, and session files a harness keeps in the
+  checkout are removed before the commit policy runs.
+
+**What it does not cover:**
+
+- Workflow input and the step's own prompt, which are stored on the job
+  (`description`, `hints.request_json`). Pass a reference to private content, not
+  the content.
+- The names, labels and metadata of resources attached to the run.
+- Anything the job itself sends or saves: commits and pushes its git controls
+  ask for, documents, messages, calls to app APIs, and jobs it creates, which do
+  not inherit the setting.
+- What the model provider keeps, and any telemetry the harness is configured to
+  send.
+- A release in progress. Rely on it once the API, orchestrator, worker, runner
+  image and agent runtime all run a release that has it.
 
 ## Triggers (Manifest)
 

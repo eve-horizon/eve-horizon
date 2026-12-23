@@ -51,6 +51,10 @@ import {
   narrowSecretsAllowlist,
   hasInternalCredential,
   internalAuthHeaders,
+  keepsLifecycleOnly,
+  lifecycleFailure,
+  lifecycleResult,
+  LOG_LIFECYCLE,
 } from '@eve/shared';
 import {
   accessRoleQueries,
@@ -1821,8 +1825,10 @@ export class LoopService implements OnModuleInit, OnModuleDestroy {
     let attemptSucceeded: boolean | null = null;
     let lastErrorMessage: string | null = null;
 
-    this.logger.error(`Error processing job ${job.id}:`, error instanceof Error ? error.stack : String(error));
-    const errMsg = error instanceof Error ? error.message : String(error);
+    const lifecycleOnly = keepsLifecycleOnly(job.hints);
+    const message = error instanceof Error ? error.message : String(error);
+    const errMsg = lifecycleOnly ? lifecycleFailure(message) : message;
+    this.logger.error(`Error processing job ${job.id}:`, error instanceof Error && !lifecycleOnly ? error.stack : errMsg);
 
     // Ensure the attempt is marked as failed (it may still be in 'running' state)
     try {
@@ -2165,6 +2171,10 @@ export class LoopService implements OnModuleInit, OnModuleDestroy {
         });
       }
     }
+
+    // `hints.log: lifecycle`: where the job ran has dropped its content already;
+    // this holds an older worker or agent runtime to it, and the errors made here.
+    if (keepsLifecycleOnly(job.hints)) result = lifecycleResult(result);
 
     const eveControl = extractEveControl(result.resultJson);
     const outcome = resolveOrchestrationOutcome(result, eveControl.status);
@@ -2517,6 +2527,7 @@ export class LoopService implements OnModuleInit, OnModuleDestroy {
       ...(profileSource ? { harness_profile_source: profileSource as HarnessProfileSource } : {}),
       ...(profileHash ? { harness_profile_hash: profileHash } : {}),
       ...(job.harness_profile ? { harness_profile_name: job.harness_profile } : {}),
+      ...(keepsLifecycleOnly(job.hints) ? { log: LOG_LIFECYCLE } : {}),
     };
 
     return invocation;

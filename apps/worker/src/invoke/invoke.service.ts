@@ -1,4 +1,5 @@
-import { watchJobCancellation, bindProcessCancellation, cleanupAttemptWorkspace, JOB_CANCELLED, type JobCancellationMonitor } from '@eve/shared';
+import { watchJobCancellation, bindProcessCancellation, cleanupAttemptWorkspace, dropHarnessState, JOB_CANCELLED, type JobCancellationMonitor } from '@eve/shared';
+import { LifecycleOnlyAttempts, keepsLifecycleOnly } from '@eve/shared';
 import { Injectable, Inject, type OnModuleInit } from '@nestjs/common';
 import { execFile } from 'child_process';
 import * as readline from 'readline';
@@ -181,6 +182,8 @@ type GitAuth = {
 
 @Injectable()
 export class InvokeService implements OnModuleInit {
+  /** The attempts here whose jobs keep their lifecycle only: `logs` and `execute` filter theirs. */
+  private readonly lifecycleOnly = new LifecycleOnlyAttempts();
   private logs: ReturnType<typeof executionLogQueries>;
   private jobs: ReturnType<typeof jobQueries>;
   private orgs: ReturnType<typeof orgQueries>;
@@ -220,13 +223,13 @@ export class InvokeService implements OnModuleInit {
     service.runner = runner;
     const own = prepared.invocation;
     const unavailable = (what: string) => async () => { throw new Error(`${what} is not available in a runner pod`); };
-    service.logs = {
+    service.logs = service.lifecycleOnly.guard({
       appendLog: async (_attemptId: string, type: string, content: Record<string, unknown>) => {
         runner.logs.push({ type, content });
         sink.appendLog(type, content);
       },
       listLogs: async () => runner.logs.map((entry, i) => ({ seq: i + 1, type: entry.type, content: entry.content })),
-    } as never;
+    }) as never;
     service.jobs = {
       findById: async (id: string) => (id === own.jobId
         ? { id, project_id: own.projectId, phase: 'active', actor_user_id: prepared.actor_user_id ?? null, hints: prepared.relay?.jobs[id]?.hints ?? {} }
@@ -293,7 +296,7 @@ export class InvokeService implements OnModuleInit {
   }
 
   constructor(@Inject('DB') private db: Db) {
-    this.logs = executionLogQueries(this.db);
+    this.logs = this.lifecycleOnly.guard(executionLogQueries(this.db));
     this.jobs = jobQueries(this.db);
     this.orgs = orgQueries(this.db);
     this.projects = projectQueries(this.db);
@@ -1584,6 +1587,7 @@ export class InvokeService implements OnModuleInit {
    * through the attempt's thread-messages route.
    */
   async createMessageRelay(invocation: HarnessInvocation): Promise<EveMessageRelay> {
+    if (keepsLifecycleOnly(invocation)) return EveMessageRelay.off(invocation.jobId);
     let chat: ChatDeliveryContext | null = null;
     if (this.runner) {
       const threadId = this.runner.prepared.chat?.thread_id;
@@ -1684,7 +1688,12 @@ export class InvokeService implements OnModuleInit {
     if (index.files.length > 0) await fs.writeFile(path.join(dir, 'index.json'), JSON.stringify(index, null, 2));
   }
 
+  /** Runs an attempt; one whose job keeps its lifecycle only (`log: lifecycle`) logs and returns no content. */
   async execute(invocation: HarnessInvocation): Promise<HarnessResult> {
+    return this.lifecycleOnly.runHarness(invocation, () => this.executeAttempt(invocation));
+  }
+
+  private async executeAttempt(invocation: HarnessInvocation): Promise<HarnessResult> {
     this.receivedAt.set(invocation.attemptId, Date.now());
     const cancellation = await watchJobCancellation(async () => (await this.jobs.findById(invocation.jobId))?.phase);
     try {
@@ -2096,11 +2105,12 @@ export class InvokeService implements OnModuleInit {
         // Git policies: auto-commit and push after harness execution
         if (gitWorkspace && gitConfig) {
           try {
+            if (keepsLifecycleOnly(invocation)) await dropHarnessState(repoPath);
             await handleCommitPolicy(gitWorkspace, gitConfig, effectiveInvocation.jobId, result.success);
             await handlePushPolicy(gitWorkspace, gitConfig, result.success);
           } catch (gitError) {
             const msg = gitError instanceof Error ? gitError.message : String(gitError);
-            console.error(`[git-policy] ${msg}`);
+            console.error(`[git-policy] ${this.lifecycleOnly.failureText(invocation.attemptId, msg)}`);
             result.success = false;
             result.error = result.error ? `${result.error}; ${msg}` : msg;
           }
@@ -2138,7 +2148,7 @@ export class InvokeService implements OnModuleInit {
         return { attemptId: invocation.attemptId, success: false, exitCode: 1,
           error: `toolchain_unavailable: ${toolchain} setup failed from ${image}: ${errMsg}` };
       }
-      console.error(`Worker execution failed: ${errMsg}`);
+      console.error(`Worker execution failed: ${this.lifecycleOnly.failureText(invocation.attemptId, errMsg)}`);
       return {
         attemptId: invocation.attemptId,
         success: false,

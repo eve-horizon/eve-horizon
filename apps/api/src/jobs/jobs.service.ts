@@ -7,6 +7,7 @@ import { AccessBindingScopeSchema, agentSecretsAllowlist, boundSecretKeys, hasUs
 import * as yaml from 'yaml';
 import { buildApiError } from '../system/api-errors.js';
 import { JobLogsService } from './job-logs.service.js';
+import { keepLogHint, refuseLogHint } from './log-hint.js';
 import { JobReceiptsService } from './job-receipts.service.js';
 import { JobBatchService } from './job-batch.service.js';
 import { assertCanGrantJobPermissions, judgeJobScope, workStartOptions, type WorkStartOptions } from '../auth/token-scope.js';
@@ -702,6 +703,7 @@ export class JobsService {
     if (!data.description) {
       throw new BadRequestException('description is required');
     }
+    refuseLogHint(data.hints);
 
     // Resolve project (can be slug or TypeID)
     const resolvedProjectId = await this.resolveProject(projectId);
@@ -1108,11 +1110,12 @@ export class JobsService {
   /**
    * Update a job
    */
-  async update(jobId: string, updates: UpdateJobRequest, caller?: AuthUser): Promise<JobResponse> {
+  async update(jobId: string, request: UpdateJobRequest, caller?: AuthUser): Promise<JobResponse> {
     const currentJob = await this.jobs.findById(jobId);
     if (!currentJob) {
       throw new NotFoundException(`Job ${jobId} not found`);
     }
+    const updates = request.hints ? { ...request, hints: keepLogHint(currentJob.hints, request.hints) } : request;
 
     const decision = reviewDecision(currentJob, updates);
     if (decision) {

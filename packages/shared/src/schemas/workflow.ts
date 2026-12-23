@@ -15,6 +15,36 @@ export const DbAccessSchema = z.enum(['read_only', 'read_write']).default('read_
 
 const WorkflowWithApisSchema = z.array(z.union([z.string().min(1), z.record(z.unknown())]));
 
+const hasLogHint = (hints: unknown): boolean =>
+  Boolean(hints) && typeof hints === 'object' && Object.hasOwn(hints as object, 'log');
+
+/**
+ * Hints anywhere but on a workflow. `log` is refused there: ignoring it would
+ * keep the full logs of a job whose author believes it keeps none.
+ */
+export const HintsWithoutLogSchema = z.unknown().superRefine((hints, ctx) => {
+  if (!hasLogHint(hints)) return;
+  ctx.addIssue({
+    code: 'custom',
+    path: ['log'],
+    message: 'log applies to a whole workflow; set it in workflows.<name>.hints',
+  });
+});
+
+/**
+ * A workflow's hints, copied to each of its jobs. `log: lifecycle` is for jobs
+ * that handle private content: they keep their lifecycle, usage and cost, and
+ * nothing they read or write (docs/system/workflows.md, "Private content").
+ */
+export const WorkflowHintsSchema = z.record(z.unknown()).superRefine((hints, ctx) => {
+  if (!hasLogHint(hints) || hints.log === 'lifecycle') return;
+  ctx.addIssue({
+    code: 'custom',
+    path: ['log'],
+    message: 'hints.log takes one value, "lifecycle"; leave it out to keep full logs',
+  });
+});
+
 export const WorkflowStepSchema = z.object({
   name: z.string().optional(),
   depends_on: z.array(z.string()).optional(),
@@ -42,6 +72,8 @@ export const WorkflowStepSchema = z.object({
   toolchains: ToolchainsSchema.optional(),
   /** Secrets allowlist for an agent step's job; narrows the agent's own access.secrets. */
   secrets: SecretsAllowlistSchema.optional(),
+  hints: HintsWithoutLogSchema.transform(() => undefined).optional()
+    .describe("Not a step field: a step takes its workflow's hints. Ignored, and refused when it names log"),
 }).superRefine((value, ctx) => {
   const keys = ['action', 'script', 'agent', 'run'] as const;
   if (keys.filter((key) => value[key] !== undefined).length !== 1) {
@@ -87,7 +119,7 @@ export const WorkflowDefinitionSchema = z.object({
   permissions: z.array(z.string().min(1)).optional(),
   resource_refs: WorkflowResourceRefsPolicySchema.optional(),
   git: JobGitSchema.partial().optional(),
-  hints: z.record(z.unknown()).optional(),
+  hints: WorkflowHintsSchema.optional(),
   trigger: z.record(z.unknown()).optional(),
   with_apis: WorkflowWithApisSchema.optional(),
   'with-apis': WorkflowWithApisSchema.optional(),

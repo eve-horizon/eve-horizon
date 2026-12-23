@@ -200,6 +200,8 @@ export interface PreparedScriptJob {
   app_link_env?: Record<string, string>;
   secrets: RunnerSecret[];
   relay?: RunnerRelayLookups;
+  /** The job keeps its lifecycle only (its workflow's `hints.log`), as on an agent job's invocation. */
+  log?: 'lifecycle';
 }
 
 /** The body of `POST /runner/submit`. */

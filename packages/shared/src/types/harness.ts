@@ -98,6 +98,13 @@ export interface HarnessInvocation {
    */
   strict_env_overrides?: boolean;
 
+  /**
+   * Set when the job's workflow says `hints.log: lifecycle`: what runs the
+   * harness keeps the job's lifecycle, usage and cost, and drops everything it
+   * read or wrote. Absent means full logs.
+   */
+  log?: 'lifecycle';
+
   /** Profile provenance — recorded on routing log and job_attempts for audit/analytics. */
   harness_profile_source?: HarnessProfileSource;
   /** Stable hash over normalized profile + env override keys (never plaintext). */
