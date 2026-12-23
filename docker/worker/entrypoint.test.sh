@@ -102,4 +102,19 @@ printf 'export JAVA_HOME=/tc/java\n' > "$tmp/tc/java/env.sh"
   [[ $NODE_OPTIONS == --disable-sigusr1 ]] || fail "the runner's own NODE_OPTIONS was not kept: $NODE_OPTIONS"
 ) || exit 1
 
-echo "PASS: entrypoint installs nothing at start and reports a missing claude; runner loader settings kept"
+# 5. The orphan reaper holds none of the container's streams, now or later: job
+# code can open its /proc/<pid>/fd.
+declare -F start_orphan_reaper >/dev/null || fail "the entrypoint has no start_orphan_reaper"
+cat > "$tmp/reaper" <<'REAPER'
+#!/bin/bash
+echo "reaper: $*"
+echo "reaper: $*" >&2
+{ cat; echo "reaper: later"; echo "reaper: later" >&2; touch "$HOME/reaper-ran"; } <&0 &
+REAPER
+chmod +x "$tmp/reaper"
+echo "for the service" | start_orphan_reaper "$tmp/reaper" > "$tmp/log" 2>&1
+for _ in {1..50}; do [[ -e "$HOME/reaper-ran" ]] && break; sleep 0.1; done
+[[ -e "$HOME/reaper-ran" ]] || fail "the reaper did not run"
+[[ ! -s "$tmp/log" ]] || fail "the reaper can write to the container's log: $(cat "$tmp/log")"
+
+echo "PASS: entrypoint installs nothing at start and reports a missing claude; reaper holds no stream; runner loader settings kept"

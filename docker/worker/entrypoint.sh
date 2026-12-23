@@ -142,6 +142,20 @@ source_runner_toolchains() {
   done
 }
 
+# Start the orphan reaper ($1). It outlives this script as an ordinary
+# (dumpable) process with the worker's UID, so job code can read its
+# /proc/<pid>/environ and open its /proc/<pid>/fd. It gets only the settings it
+# needs, never the worker's secrets, and none of the container's own streams:
+# through them a job could write to the container's log. It logs to a file.
+# $$ is the PID the service will run as after `exec`; the reaper never kills it.
+start_orphan_reaper() {
+  env -i PATH="$PATH" HOME="$HOME" EVE_REAPER_SERVICE_PID="$$" \
+    ${EVE_REAPER_INTERVAL:+EVE_REAPER_INTERVAL="$EVE_REAPER_INTERVAL"} \
+    ${EVE_ORPHAN_AGE:+EVE_ORPHAN_AGE="$EVE_ORPHAN_AGE"} \
+    ${EVE_REAPER_LOG:+EVE_REAPER_LOG="$EVE_REAPER_LOG"} \
+    "$1" start </dev/null >/dev/null 2>&1
+}
+
 # docker/worker/entrypoint.test.sh sources this file for its functions only.
 if [[ "${EVE_ENTRYPOINT_FUNCTIONS_ONLY:-}" == "1" ]]; then
   return 0
@@ -163,15 +177,8 @@ write_codex_credentials
 # accumulate when agent jobs timeout or are killed, exhausting system resources.
 if [[ "${EVE_ORPHAN_REAPER:-true}" == "true" ]]; then
   if [[ -x /usr/local/bin/orphan-reaper ]]; then
-    # The reaper outlives this script as an ordinary (dumpable) process with the
-    # worker's UID, so job code could read its /proc/<pid>/environ. Start it with
-    # only what it needs, never the worker's secrets. $$ is the PID the service
-    # will run as after `exec`; the reaper never kills it.
-    env -i PATH="$PATH" HOME="$HOME" EVE_REAPER_SERVICE_PID="$$" \
-      ${EVE_REAPER_INTERVAL:+EVE_REAPER_INTERVAL="$EVE_REAPER_INTERVAL"} \
-      ${EVE_ORPHAN_AGE:+EVE_ORPHAN_AGE="$EVE_ORPHAN_AGE"} \
-      ${EVE_REAPER_LOG:+EVE_REAPER_LOG="$EVE_REAPER_LOG"} \
-      /usr/local/bin/orphan-reaper start >&2
+    start_orphan_reaper /usr/local/bin/orphan-reaper
+    echo "Orphan reaper started" >&2
   fi
 fi
 
