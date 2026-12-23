@@ -20,6 +20,7 @@ import {
   IntegrationsService,
   OAUTH_NO_AUTH_USER,
   SLACK_INSTALL_COOKIE,
+  oauthErrorForLog,
   oauthRedirectUri,
   type OAuthCallbackResult,
 } from './integrations.service.js';
@@ -120,7 +121,7 @@ export class SlackOAuthController {
     @Res({ passthrough: true }) reply?: FastifyReply,
   ): Promise<OAuthCallbackResult> {
     if (error) {
-      logger.warn({ event: 'slack.oauth.error', error });
+      logger.warn({ event: 'slack.oauth.error', error: oauthErrorForLog(error) });
       throw new HttpException({ ok: false, error: `Slack OAuth error: ${error}` }, HttpStatus.BAD_REQUEST);
     }
 

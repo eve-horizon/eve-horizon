@@ -961,12 +961,7 @@ export async function handleAuth(
 
       // Poll mode: check status of existing request
       if (statusId) {
-        type AccessRequestStatus = {
-          id: string;
-          status: string;
-          org_id: string | null;
-          desired_org_name: string;
-        };
+        type AccessRequestStatus = { id: string; status: string; org_id?: string };
         const response = await requestRaw(context, `/auth/request-access/${statusId}`, {
           allowError: true,
           tokenOverride: '',
@@ -1028,13 +1023,7 @@ export async function handleAuth(
         throw new Error(`Failed to submit access request: ${submitResponse.text}`);
       }
 
-      type AccessRequestData = {
-        id: string;
-        status: string;
-        org_id: string | null;
-        org_slug?: string | null;
-        desired_org_slug: string | null;
-      };
+      type AccessRequestData = { id: string; status: string; org_id?: string };
       const requestData = submitResponse.data as AccessRequestData;
 
       if (!wait) {
@@ -1074,7 +1063,7 @@ export async function handleAuth(
           outputJson(
             { ...current, logged_in: true },
             json,
-            `Approved and logged in! Org: ${current.desired_org_slug ?? current.org_id}`,
+            `Approved and logged in! Org: ${orgSlug ?? current.org_id}`,
           );
         } else {
           outputJson(

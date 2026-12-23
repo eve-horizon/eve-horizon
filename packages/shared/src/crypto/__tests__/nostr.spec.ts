@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeEventId, verifyNostrEvent, canonicalRequestUrl, urlMatches, sha256Hex } from '../nostr.ts';
+import { computeEventId, isNostrPublicKey, verifyNostrEvent, canonicalRequestUrl, urlMatches, sha256Hex } from '../nostr.ts';
 
 describe('nostr crypto utilities', () => {
   describe('computeEventId', () => {
@@ -27,6 +27,18 @@ describe('nostr crypto utilities', () => {
       const id1 = computeEventId({ ...base, content: 'hello' });
       const id2 = computeEventId({ ...base, content: 'world' });
       expect(id1).not.toBe(id2);
+    });
+  });
+
+  describe('isNostrPublicKey', () => {
+    it('accepts 64 hex digits that name a point on the curve, and nothing else (BIP-340 vectors)', () => {
+      const key = 'f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9';
+      expect(isNostrPublicKey(key)).toBe(true);
+      expect(isNostrPublicKey(key.toUpperCase())).toBe(true);
+      const offTheCurve = 'eefdea4cdb677750a420fee807eacf21eb9898ae79b9768766e4faa04a2d4a34';
+      for (const text of [offTheCurve, 'f'.repeat(64), '', key.slice(1), `${key}00`, `${key}\n`, 'the private words', 'npub1acme']) {
+        expect(isNostrPublicKey(text)).toBe(false);
+      }
     });
   });
 

@@ -16,6 +16,7 @@ import type { AuthUser } from '../auth/auth.types.js';
 import {
   IntegrationsService,
   OAUTH_NO_AUTH_USER,
+  oauthErrorForLog,
   oauthRedirectUri,
   type OAuthCallbackResult,
 } from '../integrations/integrations.service.js';
@@ -85,7 +86,7 @@ export class GoogleDriveOAuthController {
     @Query('error') error: string | undefined,
   ): Promise<OAuthCallbackResult> {
     if (error) {
-      logger.warn({ event: 'google_drive.oauth.error', error });
+      logger.warn({ event: 'google_drive.oauth.error', error: oauthErrorForLog(error) });
       throw new HttpException(
         { ok: false, error: `Google OAuth error: ${error}` },
         HttpStatus.BAD_REQUEST,

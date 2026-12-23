@@ -41,12 +41,7 @@ export class SesFeedbackController {
       return await this.service.handle(payload);
     } catch (err) {
       if (err instanceof SesFeedbackError) {
-        this.logger.warn({
-          event: 'sns.rejected',
-          reason: err.message,
-          topic_arn: payload?.TopicArn,
-          sns_message_id: payload?.MessageId,
-        });
+        this.logger.warn({ event: 'sns.rejected', reason: err.message });
         throw new BadRequestException(err.message);
       }
       throw err;

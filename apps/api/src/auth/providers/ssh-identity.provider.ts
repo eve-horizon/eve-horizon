@@ -114,3 +114,18 @@ export function fingerprintPublicKey(publicKey: string): string {
     rmSync(tmpDir, { recursive: true, force: true });
   }
 }
+
+/**
+ * One SSH public key in OpenSSH's own form (`type base64 comment`), without
+ * its comment, and its fingerprint; null when the text is anything else.
+ */
+export function readSshPublicKey(text: string): { publicKey: string; fingerprint: string } | null {
+  const [, type, blob] = /^((?:ssh|ecdsa|sk)-[\w@.-]+) +([A-Za-z0-9+/]+={0,2})(?:[ \t].*)?$/.exec(text.trim()) ?? [];
+  if (!type) return null;
+  const publicKey = `${type} ${blob}`;
+  try {
+    return { publicKey, fingerprint: fingerprintPublicKey(publicKey) };
+  } catch {
+    return null;
+  }
+}

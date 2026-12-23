@@ -19,6 +19,10 @@ export type SnsMessage = {
   UnsubscribeURL?: string;
 };
 
+/**
+ * A message this route refuses. Anyone can post one, and the reason is logged,
+ * so it never quotes the message.
+ */
 export class SesFeedbackError extends Error {
   constructor(message: string) {
     super(message);
@@ -75,7 +79,7 @@ export class SesFeedbackService {
       const count = await this.persistNotification(payload);
       return { status: 'notification_persisted', persisted: count };
     }
-    throw new SesFeedbackError(`Unsupported SNS message Type: ${String(type)}`);
+    throw new SesFeedbackError('Unsupported SNS message Type');
   }
 
   private validateTopicArn(payload: SnsMessage): void {
@@ -83,16 +87,14 @@ export class SesFeedbackService {
       throw new SesFeedbackError('TopicArn missing');
     }
     if (this.expectedTopicArn && payload.TopicArn !== this.expectedTopicArn) {
-      throw new SesFeedbackError(
-        `TopicArn mismatch: got=${payload.TopicArn} expected=${this.expectedTopicArn}`,
-      );
+      throw new SesFeedbackError('TopicArn is not the one in EVE_SES_FEEDBACK_TOPIC_ARN');
     }
   }
 
   private async verifySignature(payload: SnsMessage): Promise<void> {
     const signatureVersion = payload.SignatureVersion;
     if (signatureVersion !== '1' && signatureVersion !== '2') {
-      throw new SesFeedbackError(`Unsupported SignatureVersion: ${signatureVersion}`);
+      throw new SesFeedbackError('Unsupported SignatureVersion');
     }
     const certUrl = payload.SigningCertURL;
     if (!certUrl) {
@@ -109,7 +111,7 @@ export class SesFeedbackService {
       throw new SesFeedbackError('SigningCertURL must use HTTPS');
     }
     if (!/^sns\.[a-z0-9-]+\.amazonaws\.com(\.cn)?$/.test(parsed.hostname)) {
-      throw new SesFeedbackError(`SigningCertURL host not allowed: ${parsed.hostname}`);
+      throw new SesFeedbackError('SigningCertURL host not allowed');
     }
     if (!payload.Signature) {
       throw new SesFeedbackError('Signature missing');
@@ -152,7 +154,7 @@ export class SesFeedbackService {
       push('TopicArn', payload.TopicArn);
       push('Type', payload.Type);
     } else {
-      throw new SesFeedbackError(`Unsupported SNS Type for signing: ${String(type)}`);
+      throw new SesFeedbackError('Unsupported SNS Type for signing');
     }
 
     // Each key/value separated by newline, plus trailing newline.
@@ -161,6 +163,8 @@ export class SesFeedbackService {
 
   private async fetchCert(url: string): Promise<string> {
     return new Promise((resolve, reject) => {
+      // The error names the host, which the message chose: keep only its code.
+      const fail = (err: NodeJS.ErrnoException) => reject(new Error(`SNS fetch failed: ${err.code ?? 'error'}`));
       const req = httpsRequest(url, { method: 'GET' }, (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (c) => chunks.push(Buffer.from(c)));
@@ -171,9 +175,9 @@ export class SesFeedbackService {
           }
           resolve(Buffer.concat(chunks).toString('utf-8'));
         });
-        res.on('error', (err) => reject(err));
+        res.on('error', fail);
       });
-      req.on('error', (err) => reject(err));
+      req.on('error', fail);
       req.end();
     });
   }
@@ -187,7 +191,7 @@ export class SesFeedbackService {
       throw new SesFeedbackError('SubscribeURL must use HTTPS');
     }
     if (!/^sns\.[a-z0-9-]+\.amazonaws\.com(\.cn)?$/.test(parsed.hostname)) {
-      throw new SesFeedbackError(`SubscribeURL host not allowed: ${parsed.hostname}`);
+      throw new SesFeedbackError('SubscribeURL host not allowed');
     }
     this.logger.log({
       event: 'sns.subscription_confirming',
@@ -207,10 +211,8 @@ export class SesFeedbackService {
     let ses: Record<string, unknown>;
     try {
       ses = JSON.parse(payload.Message) as Record<string, unknown>;
-    } catch (err) {
-      throw new SesFeedbackError(
-        `Notification Message body is not JSON: ${err instanceof Error ? err.message : String(err)}`,
-      );
+    } catch {
+      throw new SesFeedbackError('Notification Message body is not JSON');
     }
 
     const eventType = (ses.eventType ?? ses.notificationType ?? 'Unknown') as string;
