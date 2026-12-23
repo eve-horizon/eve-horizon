@@ -39208,9 +39208,6 @@
                               "type": "string",
                               "pattern": "^\\S+$"
                             }
-                          },
-                          "hints": {
-                            "description": "Not a step field: a step takes its workflow's hints. Ignored, and refused when it names log"
                           }
                         },
                         "additionalProperties": false
@@ -39641,9 +39638,6 @@
                         "type": "string",
                         "pattern": "^\\S+$"
                       }
-                    },
-                    "hints": {
-                      "description": "Not a step field: a step takes its workflow's hints. Ignored, and refused when it names log"
                     }
                   },
                   "additionalProperties": false

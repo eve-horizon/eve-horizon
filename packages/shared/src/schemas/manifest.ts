@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { GitShaSchema } from './common.js';
 import { PackEntrySchema } from './pack.js';
 import { PipelineDefinitionSchema } from './pipeline.js';
-import { HintsWithoutLogSchema, WorkflowDefinitionSchema } from './workflow.js';
+import { refuseMisplacedLogSetting } from './log-setting.js';
+import { WorkflowDefinitionSchema } from './workflow.js';
 import { SecretValidationResultSchema } from './secret.js';
 import {
   ManifestGitDefaultsSchema,
@@ -432,7 +433,6 @@ export const ManifestDefaultsSchema = z
     harness_preference: z.array(z.string()).optional(),
     git: ManifestGitDefaultsSchema.optional(),
     workspace: ManifestWorkspaceDefaultsSchema.optional(),
-    hints: HintsWithoutLogSchema.optional(),
   })
   .passthrough();
 
@@ -869,7 +869,7 @@ export const EnvironmentSchema = z.object({
 export type Environment = z.infer<typeof EnvironmentSchema>;
 
 // Full manifest schema for validation
-export const ManifestSchema = z.object({
+const ManifestFieldsSchema = z.object({
   schema: z.string().optional(),
   name: z.string().optional(),
   project: z.string().optional(),
@@ -884,7 +884,11 @@ export const ManifestSchema = z.object({
   'x-eve': ManifestXeveSchema.optional(),
 }).passthrough();  // Allow unknown fields for forward compatibility
 
-export type Manifest = z.infer<typeof ManifestSchema>;
+export type Manifest = z.infer<typeof ManifestFieldsSchema>;
+
+/** Reads the manifest as written: a step's unknown fields are gone once it is parsed. */
+export const ManifestSchema: z.ZodType<Manifest, z.ZodTypeDef, unknown> =
+  z.preprocess(refuseMisplacedLogSetting, ManifestFieldsSchema);
 
 // ---------------------------------------------------------------------------
 // Accessor/derivation helpers and coherence analysis live in lib modules.

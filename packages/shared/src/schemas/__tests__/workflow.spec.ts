@@ -146,17 +146,55 @@ describe('hints.log', () => {
     }
   });
 
-  it('refuses it where it would have no effect: on a step, and in the project defaults', () => {
-    const step = { agent: { prompt: 'Sort the letters' }, hints: { log: 'lifecycle' } };
-    expect(issue(manifest({ steps: [step] }))).toBe('workflows.triage.steps.0.hints.log: log applies to a whole workflow; set it in workflows.<name>.hints');
-    expect(issue(manifest({}, { hints: { log: 'lifecycle' } }))).toBe('x-eve.defaults.hints.log: log applies to a whole workflow; set it in workflows.<name>.hints');
+  describe('named where it has no effect', () => {
+    const step = (extra: Record<string, unknown>) => ({ steps: [{ agent: { prompt: 'Sort the letters' }, ...extra }] });
+    const whole = (extra: Record<string, unknown>) => ManifestSchema.safeParse({ name: 'letters', ...extra });
+    const log = 'lifecycle';
+
+    it.each<[string, ReturnType<typeof manifest>]>([
+      ['workflows.triage.log', manifest({ log })],
+      ['workflows.triage.hint.log', manifest({ hint: { log } })],
+      ['workflows.triage.Hints.log', manifest({ Hints: { log } })],
+      ['workflows.triage.hints.Log', manifest({ hints: { Log: log } })],
+      ['workflows.triage.hints.logs', manifest({ hints: { logs: log } })],
+      ['workflows.triage.hints.logging', manifest({ hints: { logging: 'Lifecycle' } })],
+      ['workflows.triage.steps.0.log', manifest(step({ log }))],
+      ['workflows.triage.steps.0.hint.log', manifest(step({ hint: { log } }))],
+      ['workflows.triage.steps.0.hints.log', manifest(step({ hints: { log: 'none' } }))],
+      ['workflows.triage.steps.0.agent.log', manifest({ steps: [{ agent: { name: 'sorter', log } }] })],
+      ['workflows.triage.steps.0.agent.hints.log', manifest({ steps: [{ agent: { name: 'sorter', hints: { log } } }] })],
+      ['workflows.triage.steps.0.script.hints.log', manifest({ steps: [{ script: { run: 'sort', hints: { log } } }] })],
+      ['x-eve.defaults.hints.log', manifest({}, { hints: { log } })],
+      ['x-eve.defaults.log', manifest({}, { log })],
+      ['x-eve.hints.log', whole({ 'x-eve': { hints: { log } } })],
+      ['hints.log', whole({ hints: { log } })],
+      ['pipelines.nightly.hints.log', whole({ pipelines: { nightly: { hints: { log }, steps: [{ run: 'sort' }] } } })],
+      ['pipelines.nightly.steps.0.hints.log', whole({ pipelines: { nightly: { steps: [{ run: 'sort', hints: { log } }] } } })],
+    ])('is refused at %s', (path, result) => {
+      expect(issue(result)).toBe(`${path}: this has no effect here; to keep content out of the logs, set log: lifecycle in workflows.<name>.hints`);
+    });
   });
 
-  it('leaves other step and default hints as they were', () => {
-    const result = manifest({ steps: [{ agent: { prompt: 'x' }, hints: { max_tokens: 5 } }] }, { hints: { max_tokens: 5 } });
-    expect(result.success).toBe(true);
-    expect(result.data?.workflows?.triage.steps?.[0].hints).toBeUndefined();
-    expect(result.data?.['x-eve']?.defaults?.hints).toEqual({ max_tokens: 5 });
+  it('refuses no other use of the word', () => {
+    const result = ManifestSchema.safeParse({
+      name: 'letters',
+      services: { log: { image: 'acme/log:1', environment: { LOG: 'lifecycle' } } },
+      pipelines: { logs: { steps: [{ name: 'log', action: { type: 'run', with: { log: 'lifecycle' } } }] } },
+      workflows: {
+        log: {
+          inputs: { log: { default: 'lifecycle' } },
+          hints: { logging: { level: 'debug' }, logs: true, max_tokens: 5 },
+          env_overrides: { LOG: '${secret.LOG}' },
+          steps: [
+            { name: 'log', script: { run: 'sort', log: 'sorted.txt' }, hints: { max_tokens: 5 } },
+            { name: 'lifecycle', depends_on: ['log'], script: { run: 'report', args: { log: 'lifecycle' } } },
+          ],
+        },
+      },
+      'x-eve': { defaults: { hints: { max_tokens: 5 }, log: 'verbose' } },
+    });
+    expect(issue(result)).toBeUndefined();
+    expect(result.data?.['x-eve']?.defaults).toEqual({ hints: { max_tokens: 5 }, log: 'verbose' });
   });
 });
 
