@@ -2185,7 +2185,8 @@ export class InvokeService implements OnModuleInit {
             WHERE id = ${attemptId}::uuid
           `;
         };
-        await updateAttemptGitMeta(updateFn, invocationWithOptions.attemptId, gitWorkspace.getResolvedMetadata());
+        await updateAttemptGitMeta(updateFn, invocationWithOptions.attemptId,
+          this.lifecycleOnly.gitMeta(invocationWithOptions.attemptId, gitWorkspace.getResolvedMetadata()));
       }
     }
 

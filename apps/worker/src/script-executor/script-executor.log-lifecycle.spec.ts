@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PreparedScriptJob, RunnerSubmit } from '@eve/shared';
+import { runGit, type PreparedScriptJob, type RunnerSubmit } from '@eve/shared';
 
 /**
  * A script step of a workflow with `hints.log: lifecycle`, run for real: its
@@ -58,6 +58,11 @@ afterEach(() => {
 async function inRunner(script: Partial<PreparedScriptJob>) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'eve-quiet-script-'));
   made.push(repo);
+  if (script.git) {
+    for (const args of [['init', '-q', '-b', 'main'], ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'first']]) {
+      await runGit(args, { cwd: repo });
+    }
+  }
   const rows: Array<{ type: string; content: Record<string, unknown> }> = [];
   const meta: unknown[] = [];
   const submit = { project_id: 'proj_letters', job_token: 'job-token', script: {
@@ -65,7 +70,8 @@ async function inRunner(script: Partial<PreparedScriptJob>) {
   } } as unknown as Pick<RunnerSubmit, 'project_id' | 'job_token'> & { script: PreparedScriptJob };
   const service = ScriptExecutorService.forRunner(submit as never, { updateRuntimeMeta: async (update: unknown) => { meta.push(update); } } as never,
     { appendLog: (type, content) => { rows.push({ type, content }); } });
-  return { rows, meta, result: await service.execute('letters-1.2', `att-quiet-${process.pid}-${made.length}`) };
+  const result = await service.execute('letters-1.2', `att-quiet-${process.pid}-${made.length}`);
+  return { rows, meta, result, git: service.runnerGitMeta() };
 }
 
 describe('hints.log: lifecycle on a script step', () => {
@@ -103,6 +109,12 @@ describe('hints.log: lifecycle on a script step', () => {
     const kept = await inRunner({ toolchains: ['python'], log: 'lifecycle' });
     expect(kept.meta).toEqual([{ toolchains: expect.objectContaining({ error_code: 'toolchain_unavailable' }) }]);
     expect(JSON.stringify(kept)).not.toContain(SECRET);
+  });
+
+  it('reports how many commits it made, and which only without the setting', async () => {
+    const git = { command: 'echo sorted > sorted.txt', git: { ref: 'main', commit: 'auto', commit_message: 'job output' }, git_ref: { ref: 'main', source: 'explicit' } } as never as Partial<PreparedScriptJob>;
+    expect((await inRunner(git)).git).toMatchObject({ resolved_ref: 'main', commits: [expect.stringMatching(/^[0-9a-f]{40}$/)] });
+    expect((await inRunner({ ...git, log: 'lifecycle' })).git).toEqual({ ref_source: 'explicit', pushed: false, commit_count: 1 });
   });
 
   it("reads the job's stored hints in the worker, tells the runner pod, and filters what the pod answers", async () => {

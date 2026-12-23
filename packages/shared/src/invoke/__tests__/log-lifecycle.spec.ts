@@ -238,7 +238,7 @@ describe('lifecycleResult', () => {
 });
 
 describe('lifecycleRunnerReport', () => {
-  it("keeps a runner report's outcome, usage and git metadata", () => {
+  it("keeps a runner report's outcome and usage, and how many commits it made, not which", () => {
     const report = lifecycleRunnerReport({
       success: false, exit_code: 124, error: SECRET, error_code: 'script_timeout', result_text: SECRET, stdout: SECRET, stderr: SECRET,
       result_json: { stdout: SECRET, stderr: SECRET, exit_code: 124, error_code: 'script_timeout' }, duration_ms: 9, token_input: 1, token_output: 2,
@@ -248,17 +248,20 @@ describe('lifecycleRunnerReport', () => {
     expect(report).toEqual({
       success: false, exit_code: 124, error: 'job_failed: The job failed', error_code: 'script_timeout',
       result_json: { exit_code: 124, error_code: 'script_timeout' }, duration_ms: 9, token_input: 1, token_output: 2,
-      git: { resolved_sha: SHA, ref_source: 'explicit', pushed: false, commits: [SHA] },
+      git: { ref_source: 'explicit', pushed: false, commit_count: 3 },
     });
     clean(report);
+    // The API filters a report the runner has filtered already.
+    expect(lifecycleRunnerReport(report)).toEqual(report);
   });
 
-  it('keeps at most 100 commits, and numbers of a bounded size', () => {
+  it('keeps numbers of a bounded size', () => {
     const report = lifecycleRunnerReport({
       success: true, exit_code: 1e300, duration_ms: 1e300, token_input: -5, token_output: 1e300, error_code: 'the-private-words',
       git: { resolved_sha: 'the-private-words', commits: Array.from({ length: 5000 }, () => SHA) },
     } as never);
-    expect(report).toEqual({ success: true, exit_code: 1, git: { commits: Array.from({ length: 100 }, () => SHA) } });
+    expect(report).toEqual({ success: true, exit_code: 1, git: { commit_count: 5000 } });
+    expect(lifecycleRunnerReport({ success: true, exit_code: 0, git: { commit_count: 1e9 } } as never)).toEqual({ success: true, exit_code: 0, git: {} });
   });
 });
 
@@ -315,6 +318,17 @@ describe('LifecycleOnlyAttempts', () => {
     return { attemptId: attemptId as never, success: exitCode === 0, exitCode, resultText, resultJson, tokenInput, tokenOutput,
       ...(exitCode === 0 ? {} : { error: errorMessage ?? `Process exited with code ${exitCode}` }) };
   };
+
+  it('records git work by its counts and flags for a marked attempt, and as it is for any other', async () => {
+    const { attempts } = attemptLog();
+    const git = { resolved_ref: SECRET, resolved_branch: SECRET, resolved_sha: SHA, ref_source: 'manifest' as const, pushed: true, commits: [SHA, SHA] };
+    expect(attempts.gitMeta(attemptId, git)).toBe(git);
+    expect(attempts.gitMeta(attemptId, undefined)).toBeUndefined();
+    await attempts.run(attemptId, async () => {
+      expect(attempts.gitMeta(attemptId, git)).toEqual({ ref_source: 'manifest', pushed: true, commit_count: 2 });
+      expect(attempts.gitMeta(attemptId, undefined)).toBeUndefined();
+    }, (result) => result);
+  });
 
   it('passes everything through untouched for a job without the setting', async () => {
     const { attempts, logs, written } = attemptLog();

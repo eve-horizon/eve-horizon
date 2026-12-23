@@ -99,15 +99,23 @@ describe('Codex auth.json: the access token and the plain account field', () => 
   });
 
   it('skips the access token check, and says so, when the access token is not a JWT', async () => {
-    for (const access of ['at-opaque', undefined]) {
-      const note = vi.fn();
-      const json = authJson({ id_token: idToken('acct_acme'), access_token: access, account_id: 'acct_acme' });
-      await expect(verifiedCodexAccountId(json, jwks, NOW, note)).resolves.toBe('acct_acme');
-      expect(note).toHaveBeenCalledWith(expect.stringMatching(/access_token is not a JWT/));
-    }
+    const note = vi.fn();
+    const json = authJson({ id_token: idToken('acct_acme'), access_token: 'at-opaque', account_id: 'acct_acme' });
+    await expect(verifiedCodexAccountId(json, jwks, NOW, note)).resolves.toBe('acct_acme');
+    expect(note).toHaveBeenCalledWith(expect.stringMatching(/access_token is not a JWT/));
     // The id_token and the plain field are still checked.
     const otherPlain = authJson({ id_token: idToken('acct_acme'), access_token: 'at-opaque', account_id: 'acct_other' });
     await expect(verifiedCodexAccountId(otherPlain, jwks, NOW)).rejects.toThrow(/account_id/);
+  });
+
+  it('refuses a file unless all three tokens are there, each as text of at most 8 KB', async () => {
+    const file = (tokens: Record<string, unknown>) => verifiedCodexAccountId(authJson({ id_token: idToken('acct_acme'), ...tokens }), jwks, NOW);
+    await expect(file({ access_token: 'a'.repeat(8192), refresh_token: 'r'.repeat(8192) })).resolves.toBe('acct_acme');
+    for (const name of ['access_token', 'refresh_token']) {
+      for (const token of [undefined, null, '', 'x'.repeat(8193), { words: 'chosen' }, ['chosen'], 7]) {
+        await expect(file({ [name]: token }), `${name} ${JSON.stringify(token)?.slice(0, 20)}`).rejects.toThrow(`${name} must be text`);
+      }
+    }
   });
 
   it('refuses an expired access token', async () => {

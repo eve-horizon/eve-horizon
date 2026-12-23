@@ -19,6 +19,7 @@
 import type { HarnessInvocation, HarnessResult } from '../types/harness.js';
 import type { RunnerResultReport } from './runner-protocol.js';
 import type { ExtractedResult, LogEntry } from './types.js';
+import type { ResolvedGitMetadata } from '../schemas/git-controls.js';
 import { isAuthErrorMessage } from '../harnesses/auth-errors.js';
 import { VALID_TOOLCHAINS } from '../schemas/agent-config.js';
 import { JOB_CANCELLED } from './job-cancellation.js';
@@ -350,21 +351,18 @@ export function lifecycleResult(result: HarnessResult, fallback?: LifecycleFailu
   };
 }
 
-/** More commits than one attempt makes; each is a full SHA. */
-const MAX_COMMITS = 100;
-const isSha = (value: unknown): boolean => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
-
-/** What the checkout was and what was committed. Its branch is in the job's own git settings. */
 const GIT = fields({
-  resolved_sha: (value) => (isSha(value) ? value : undefined),
-  ref_source: oneOf('env_release', 'manifest', 'project_default', 'explicit'), pushed: flag,
-  commits: (value) => (Array.isArray(value) ? value.filter(isSha).slice(0, MAX_COMMITS) : undefined),
+  ref_source: oneOf('env_release', 'manifest', 'project_default', 'explicit'), pushed: flag, commit_count: upTo(9999),
 });
+
+/** What the git controls did: how many commits, and no ref, branch or SHA, since job code can name those. */
+function lifecycleGitMeta(git: ResolvedGitMetadata): ResolvedGitMetadata {
+  return GIT({ ...git, ...(Array.isArray(git.commits) ? { commit_count: git.commits.length } : {}) }) ?? {};
+}
 
 /** The same for what a runner pod reports. */
 export function lifecycleRunnerReport(report: RunnerResultReport): RunnerResultReport {
   const resultJson = lifecycleResultJson(report.result_json);
-  const git = GIT(report.git);
   return {
     success: report.success,
     exit_code: exitCode(report.exit_code) ?? 1,
@@ -372,7 +370,7 @@ export function lifecycleRunnerReport(report: RunnerResultReport): RunnerResultR
     ...(isLifecycleFailureCode(report.error_code) ? { error_code: report.error_code } : {}),
     ...(resultJson ? { result_json: resultJson } : {}),
     ...present({ duration_ms: count(report.duration_ms), token_input: count(report.token_input), token_output: count(report.token_output) }),
-    ...(git ? { git } : {}),
+    ...(report.git && typeof report.git === 'object' ? { git: lifecycleGitMeta(report.git) } : {}),
   };
 }
 
@@ -501,6 +499,11 @@ export class LifecycleOnlyAttempts {
   /** Error text for the process's own output: as it is, or for a marked attempt its code and fixed words. */
   failureText(attemptId: string, message: string): string {
     return this.has(attemptId) ? failureText(this.failureCode(attemptId, message)) : message;
+  }
+
+  /** What an attempt records of its git work: as it is, or for a marked attempt its counts and flags. */
+  gitMeta<T extends ResolvedGitMetadata | undefined>(attemptId: string, git: T): T {
+    return (git && this.has(attemptId) ? lifecycleGitMeta(git) : git) as T;
   }
 
   /** An `error` field for `runtime_meta`, whose `error_code` says it: left out for a marked attempt. */

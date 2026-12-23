@@ -217,6 +217,24 @@ describe('hints.log: lifecycle and a refused credential', () => {
 });
 
 describe('hints.log: lifecycle and the commit policy', () => {
+  it('reports how many commits were made, and which only without the setting', async () => {
+    const reported = async (log?: 'lifecycle') => {
+      const service = InvokeService.forRunner({ invocation: invocationFor(log), secrets: [], relay: RELAY } as never, {} as never, { appendLog: () => undefined });
+      const inner = service as unknown as {
+        lifecycleOnly: { runHarness(invocation: HarnessInvocation, execute: () => Promise<unknown>): Promise<unknown> };
+        updateAttemptGitMeta(...args: unknown[]): Promise<void>;
+        runner: { gitMeta?: unknown };
+      };
+      await inner.lifecycleOnly.runHarness(invocationFor(log), async () => {
+        await inner.updateAttemptGitMeta(ATTEMPT, { resolved_ref: SECRET, resolved_branch: SECRET, resolved_sha: 'a'.repeat(40), pushed: true, commits: ['b'.repeat(40)] });
+        return { attemptId: ATTEMPT, success: true, exitCode: 0 };
+      });
+      return inner.runner.gitMeta;
+    };
+    expect(await reported()).toMatchObject({ resolved_branch: SECRET, commits: ['b'.repeat(40)] });
+    expect(await reported('lifecycle')).toEqual({ pushed: true, commit_count: 1 });
+  });
+
   it("does not commit the harness's session files", async () => {
     const { runGit } = await import('@eve/shared');
     const invocation = invocationFor('lifecycle', { git: { ref: 'main', commit: 'auto', commit_message: 'job output' } });

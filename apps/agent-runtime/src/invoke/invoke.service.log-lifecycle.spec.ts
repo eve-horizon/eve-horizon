@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { HarnessInvocation, HarnessResult } from '@eve/shared';
+import { runGit, type HarnessInvocation, type HarnessResult } from '@eve/shared';
 
 /**
  * A job with `hints.log: lifecycle` in the agent runtime's own process, run for
@@ -102,6 +102,11 @@ async function run(log: 'lifecycle' | undefined, exitCode: number, extra: Record
   process.env.EVE_AGENT_CLI_PATH = cli;
   const repo = tmp('eve-quiet-repo-');
   fs.writeFileSync(path.join(repo, 'README.md'), 'hello\n');
+  if (extra.git) {
+    for (const args of [['init', '-q', '-b', 'main'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'first']]) {
+      await runGit(args, { cwd: repo });
+    }
+  }
 
   const service = new InvokeService(db as never);
   const inner = service as unknown as Record<string, unknown>;
@@ -152,5 +157,16 @@ describe('hints.log: lifecycle in the agent runtime', () => {
     const kept = await recorded('lifecycle');
     expect(kept).toContain('"error_code":"toolchain_unavailable"');
     expect(kept).not.toContain(SECRET);
+  });
+
+  it('records its git work without the refs and ids, which it keeps without the setting', async () => {
+    const recorded = async (log?: 'lifecycle') => {
+      const { sent } = await run(log, 0, { git: { ref: 'main', commit: 'never' } });
+      const update = sent.find((entry) => /git_json/.test(String((entry as unknown[])[0]))) as unknown[] | undefined;
+      return update?.[1];
+    };
+    expect(await recorded('lifecycle')).toEqual({ ref_source: 'explicit', pushed: false });
+    expect(printed.join()).not.toContain('resolved_sha');
+    expect(await recorded()).toMatchObject({ resolved_ref: 'main', resolved_sha: expect.stringMatching(/^[0-9a-f]{40}$/) });
   });
 });

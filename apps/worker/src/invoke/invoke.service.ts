@@ -680,12 +680,13 @@ export class InvokeService implements OnModuleInit {
    * Stores resolved git metadata (ref, SHA, branch, commits, push status) for auditing.
    *
    * @param attemptId - Attempt UUID
-   * @param gitMeta - Resolved git metadata
+   * @param resolved - Resolved git metadata
    */
   private async updateAttemptGitMeta(
     attemptId: string,
-    gitMeta: ResolvedGitMetadata | undefined,
+    resolved: ResolvedGitMetadata | undefined,
   ): Promise<void> {
+    const gitMeta = this.lifecycleOnly.gitMeta(attemptId, resolved);
     if (!gitMeta) return;
     if (this.runner) {
       // Reported with the runner's result; the worker records it.

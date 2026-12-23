@@ -711,8 +711,9 @@ export class ScriptExecutorService {
 
   private async updateAttemptGitMeta(
     attemptId: string,
-    gitMeta: ResolvedGitMetadata | undefined,
+    resolved: ResolvedGitMetadata | undefined,
   ): Promise<void> {
+    const gitMeta = this.lifecycleOnly.gitMeta(attemptId, resolved);
     if (!gitMeta) return;
     if (this.runner) {
       this.runner.gitMeta = gitMeta;

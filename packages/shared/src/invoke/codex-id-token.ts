@@ -11,8 +11,8 @@
  * names it too. An access token that names the issuer and one of its keys
  * must verify against that key; one that does not (another issuer, a key
  * not published) is only decoded. One that is not a JWT is not checked: the
- * issuer does not promise its format. The refresh token is opaque and
- * cannot be checked here.
+ * issuer does not promise its format. The refresh token is opaque: it must
+ * be there, as text of a bounded length, and cannot be checked further.
  */
 
 import { createPublicKey, verify as verifySignature, type JsonWebKey } from 'node:crypto';
@@ -85,6 +85,9 @@ function verifiedPayload(token: string, jwks: Jwks, label: string): Record<strin
   return payload;
 }
 
+/** The longest token a file may carry: a JWT with every claim is well under it. */
+const MAX_TOKEN_LENGTH = 8192;
+
 /** Clock skew allowed on the access token's expiry. */
 const EXPIRY_SKEW_SECONDS = 60;
 
@@ -116,8 +119,8 @@ function accessTokenPayload(value: unknown, jwks: Jwks): { payload: Record<strin
  * The account an auth.json belongs to, after checking that its id_token is
  * signed by the issuer, that its access token, when a JWT, names the same
  * account and has not expired (when it carries `exp`), and that the plain
- * `tokens.account_id`, when present, names that account too. Throws
- * otherwise. `note` hears when the access token is not a JWT and was not
+ * `tokens.account_id`, when present, names that account too, and that all
+ * three tokens are there, as text of a bounded length. Throws otherwise. `note` hears when the access token is not a JWT and was not
  * checked, and when it was accepted on its decoded claims only (another
  * issuer, or a key the issuer does not publish).
  */
@@ -129,10 +132,17 @@ export async function verifiedCodexAccountId(
 ): Promise<string> {
   const idToken = idTokenOf(authJson);
   if (!idToken) throw new Error('auth.json has no id_token');
+  const tokens = tokensOf(authJson) ?? {};
+  // A stored file without one of these signs nobody in again.
+  for (const name of ['id_token', 'access_token', 'refresh_token']) {
+    const token = tokens[name];
+    if (typeof token !== 'string' || !token || token.length > MAX_TOKEN_LENGTH) {
+      throw new Error(`${name} must be text of at most ${MAX_TOKEN_LENGTH} characters`);
+    }
+  }
   const account = accountClaim(verifiedPayload(idToken, jwks, 'id_token'));
   if (!account) throw new Error('id_token has no account claim');
 
-  const tokens = tokensOf(authJson) ?? {};
   const access = accessTokenPayload(tokens.access_token, jwks);
   if (access) {
     if (accountClaim(access.payload) !== account) throw new Error("access_token names another account than the id_token's");

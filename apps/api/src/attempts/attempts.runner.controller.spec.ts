@@ -308,14 +308,18 @@ describe('runner routes: a job that keeps its lifecycle only (hints.log)', () =>
     ]);
   });
 
-  it('keeps the outcome, usage and eve.status of a result, and drops the rest', async () => {
+  it('keeps the outcome, usage, eve.status and number of commits of a result, and drops the rest', async () => {
     const { controller: c } = controller();
+    const words = Buffer.from('the private words...').toString('hex');
     await c.pushResult('shop-1', 'att-a', 'Bearer token-a', {
       success: false, exit_code: 1, error: SECRET, result_text: SECRET, stdout: SECRET, stderr: SECRET, token_input: 11, token_output: 7,
       result_json: { eve: { status: 'failed', summary: SECRET } },
+      // Forty hex digits are a commit id to look at, and can spell twenty letters.
+      git: { resolved_sha: words, pushed: true, commits: [words, words] },
     });
     expect(m.results.get('att-a')).toEqual({
       success: false, exit_code: 1, error: 'job_failed: The job failed', token_input: 11, token_output: 7, result_json: { eve: { status: 'failed' } },
+      git: { pushed: true, commit_count: 2 },
     });
   });
 
