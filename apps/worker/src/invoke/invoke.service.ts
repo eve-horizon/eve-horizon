@@ -87,7 +87,6 @@ import {
   redactRepoUrl,
   readPositiveInt,
   readMaxCostHint,
-  extractResults,
   type ExtractedResult,
   calculateBudgetTokenBreakdown,
   EveMessageRelay,
@@ -389,7 +388,7 @@ export class InvokeService implements OnModuleInit {
       parentJobId: invocation.parentJobId ?? null,
       assignee: invocation.agentId ?? null,
       errorCode: 'claude_auth_failed',
-      message,
+      message: this.lifecycleOnly.failureText(invocation.attemptId, message),
     });
 
     return message;
@@ -1426,7 +1425,7 @@ export class InvokeService implements OnModuleInit {
       const requested = [...new Set(invocation.toolchains ?? [])];
       await this.jobs.updateRuntimeMeta(invocation.attemptId, {
         toolchains: { requested, resolved: [], missing: requested, source: 'unavailable',
-          error_code: 'toolchain_unavailable', error: outcome.error },
+          error_code: 'toolchain_unavailable', ...this.lifecycleOnly.errorField(invocation.attemptId, outcome.error) },
       }).catch(() => undefined);
     }
   }
@@ -2141,7 +2140,7 @@ export class InvokeService implements OnModuleInit {
           `;
           await this.jobs.updateRuntimeMeta(invocation.attemptId, {
             toolchains: { requested, resolved: [], missing: requested, source: 'unavailable',
-              error_code: 'toolchain_unavailable', toolchain, image, error: errMsg,
+              error_code: 'toolchain_unavailable', toolchain, image, ...this.lifecycleOnly.errorField(invocation.attemptId, errMsg),
               image_ids: attempt?.runtime_meta?.toolchains?.image_ids },
           });
         }
@@ -3111,7 +3110,7 @@ export class InvokeService implements OnModuleInit {
             type: l.type,
             content: l.content as Record<string, unknown>,
           }));
-          extracted = extractResults(logEntries);
+          extracted = this.lifecycleOnly.extractResults(invocation.attemptId, logEntries);
         } catch (extractError) {
           console.error('Failed to extract results from logs:', extractError);
         }

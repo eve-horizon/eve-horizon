@@ -91,7 +91,7 @@ The worker prepares everything:
 | `relay` | The job's and parent's hints and the threads they name, for the message relay. |
 | `chat` | For a chat job (label `chat`, a `thread_id` hint): its chat thread, for `eve-message` progress. The final reply is delivered by the orchestrator from the attempt's result text, wherever the job ran. |
 | `script.*` | For a step: command, timeout, repo, env name and namespace, env overrides and the reserved-name decision, app-link env, toolchains. |
-| `agent.invocation.log` / `script.log` | `lifecycle` for a workflow that sets `hints.log`: the runner drops content from its rows and result before it pushes them ([workflows.md](./workflows.md#private-content)). |
+| `agent.invocation.log` / `script.log` | `lifecycle` for a workflow that sets `hints.log`: the runner drops content from its rows and result before it pushes them, and the API again ([workflows.md](./workflows.md#private-content)). |
 
 ## Secrets
 
@@ -137,6 +137,11 @@ Another attempt's routes get 403. None returns platform data.
 Job code holds the same token, so it can push only to its own attempt: it can
 forge only its own output, and could under-report its usage (an accepted
 residual).
+
+For a job whose workflow sets `hints.log: lifecycle`, every one of these routes
+keeps only fixed names, bounded numbers, flags and times: of an event its
+resource counts, of a finding its rule, of a credential its tokens, and no thread
+message at all ([workflows.md](./workflows.md#private-content)).
 
 ## Recording the attempt
 

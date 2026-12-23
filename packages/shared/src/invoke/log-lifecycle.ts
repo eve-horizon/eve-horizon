@@ -10,14 +10,31 @@
  *
  * Everything below names what is kept. A row type, a field or a value that is
  * not named is dropped, so a harness that changes its output format loses
- * detail and never leaks it.
+ * detail and never leaks it. Job code can send any row it likes, so no field
+ * keeps text of the sender's choosing: a name comes from a fixed list, a
+ * number and a time have a bounded length, and an id is left out (the job and
+ * its attempt already carry them).
  */
 
 import type { HarnessInvocation, HarnessResult } from '../types/harness.js';
 import type { RunnerResultReport } from './runner-protocol.js';
-import type { LogEntry } from './types.js';
+import type { ExtractedResult, LogEntry } from './types.js';
 import { isAuthErrorMessage } from '../harnesses/auth-errors.js';
+import { VALID_TOOLCHAINS } from '../schemas/agent-config.js';
 import { JOB_CANCELLED } from './job-cancellation.js';
+import {
+  LIFECYCLE_HARNESSES,
+  LIFECYCLE_HOOKS,
+  LIFECYCLE_KINDS,
+  LIFECYCLE_SECRET_KEYS,
+  LIFECYCLE_START_STAGES,
+  LIFECYCLE_TOOLCHAIN_EVENTS,
+  lifecycleModelName,
+  lifecycleProviderName,
+  lifecycleToolName,
+} from './lifecycle-names.js';
+import { extractResults } from './result-extraction.js';
+import { RUNNER_CLASSES } from './runner-sandbox.js';
 
 /** The one value `hints.log` takes. Leave the hint out to keep full logs. */
 export const LOG_LIFECYCLE = 'lifecycle' as const;
@@ -141,99 +158,116 @@ function harnessErrorText(entries: readonly LogEntry[]): string {
 // What each kind of row keeps
 // ---------------------------------------------------------------------------
 
-/** Returns the value as it is kept, or undefined to drop it. */
-type Keep = (value: unknown) => unknown;
+/** What a value may depend on besides itself: the model the job names. */
+interface KeepContext { model?: string }
 
-const matching = (pattern: RegExp): Keep => (value) => (typeof value === 'string' && pattern.test(value) ? value : undefined);
-const oneOf = (...values: string[]): Keep => (value) => (values.includes(value as string) ? value : undefined);
-const number: Keep = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
+/** Returns the value as it is kept, or undefined to drop it. */
+type Keep = (value: unknown, context: KeepContext) => unknown;
+
+const oneOf = (...values: readonly string[]): Keep => (value) => (values.includes(value as string) ? value : undefined);
+const named = (name: (value: string, context: KeepContext) => string): Keep =>
+  (value, context) => (typeof value === 'string' ? name(value, context) : undefined);
 const flag: Keep = (value) => (typeof value === 'boolean' ? value : undefined);
-/** A name the platform or a harness gives something (a tool, a provider, an id): one short word. */
-const name = matching(/^[A-Za-z0-9_][A-Za-z0-9_.:/-]{0,127}$/);
-/** A model or image reference. */
-const reference = matching(/^[A-Za-z0-9][A-Za-z0-9_.:/@+[\]-]{0,255}$/);
-const time = matching(/^\d{4}-\d\d-\d\dT[\d:.]+(Z|[+-]\d\d:?\d\d)$/);
-const amount: Keep = (value) => number(value) ?? matching(/^-?\d+(\.\d+)?$/)(value);
+
+/** A whole number from 0 to `max`; a fraction (of a millisecond) is rounded. */
+const upTo = (max: number) => (value: unknown): number | undefined => {
+  const whole = typeof value === 'number' ? Math.round(value) : NaN;
+  return whole >= 0 && whole <= max ? whole : undefined;
+};
+/** A count of tokens or milliseconds. */
+const count = upTo(9_999_999_999);
+const exitCode = upTo(255);
+/** A sum of money or a weight: at most twelve digits and eight decimals. */
+const amount: Keep = (value) =>
+  ((typeof value === 'number' || typeof value === 'string') && /^\d{1,12}(\.\d{1,8})?$/.test(String(value)) ? value : undefined);
+const currency: Keep = (value) => (typeof value === 'string' && /^([A-Za-z]{3}|sats|credits)$/.test(value) ? value : undefined);
+/** A time as `Date.toISOString` writes it. */
+const time: Keep = (value) =>
+  (typeof value === 'string' && /^20\d\d-\d\d-\d\dT[\d:.]{12}Z$/.test(value) && Number.isFinite(Date.parse(value)) ? value : undefined);
 const failure: Keep = (value) => (typeof value === 'string' ? platformFailureCode(value) ?? undefined : undefined);
 
-function fields(rules: Record<string, Keep>): (value: unknown) => Record<string, unknown> | undefined {
-  return (value) => {
+const tool = named(lifecycleToolName);
+const provider = named(lifecycleProviderName);
+const model = named((value, context) => lifecycleModelName(value, context.model));
+const toolchain = oneOf(...VALID_TOOLCHAINS);
+
+type Fields = (value: unknown, context?: KeepContext) => Record<string, unknown> | undefined;
+
+function fields(rules: Record<string, Keep>): Fields {
+  return (value, context = {}) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
     const kept: Record<string, unknown> = {};
     for (const [key, keep] of Object.entries(rules)) {
       if (!Object.hasOwn(value, key)) continue;
       const original = (value as Record<string, unknown>)[key];
-      const result = original === null ? null : keep(original);
+      const result = original === null ? null : keep(original, context);
       if (result !== undefined) kept[key] = result;
     }
     return kept;
   };
 }
 
-/** A flat record of numbers, such as the stages of a pod's start. */
-const numbers: Keep = (value) => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  return Object.fromEntries(Object.entries(value).filter(([key, item]) => name(key) && number(item) !== undefined));
-};
-
 const USAGE = fields({
-  input_tokens: number, output_tokens: number, cache_read_tokens: number, cache_write_tokens: number, reasoning_tokens: number,
+  input_tokens: count, output_tokens: count, cache_read_tokens: count, cache_write_tokens: count, reasoning_tokens: count,
 });
 
+const AUTH_EVENTS = ['claude_auth_selected', 'codex_auth_selected', 'claude_auth_failed'];
+
+/** Which credential the harness used: where it is kept and the level it belongs to, never whose it is. */
 const AUTH = {
-  event: name, harness: name, selected: flag, source: name, secret_key: name, scope_type: name, scope_id: name,
-  token_class: name, apiKeySource: name, credentials_materialized: flag, base_url_set: flag,
+  event: oneOf(...AUTH_EVENTS), harness: oneOf(...LIFECYCLE_HARNESSES), selected: flag,
+  source: oneOf('eve-secret', 'none', 'api_key', 'auth_json', 'oauth_access_token', 'preexisting'),
+  secret_key: oneOf(...LIFECYCLE_SECRET_KEYS), scope_type: oneOf('project', 'org', 'user', 'system', 'unknown'),
+  token_class: oneOf('setup-token', 'oauth', 'api-key'), credentials_materialized: flag, base_url_set: flag,
 };
 
-const HARNESS_OPTIONS = fields({ variant: name, model: reference, reasoning_effort: name });
+const REASONING = oneOf('low', 'medium', 'high', 'x-high');
 
 const LIFECYCLE_META = fields({
   ...AUTH,
-  kind: name, job_id: name, attempt_id: name, request_id: name,
-  permission: name, variant: name, model: reference, reasoning: name, harness_options: HARNESS_OPTIONS,
-  exit_code: number, count: number, elapsed_ms: number, pid: number, had_repo_path: flag, hook_name: name,
-  runtime: name, backend: name, runner_class: name, warm: flag, node: name, pod_name: name, namespace: name, stage: name,
-  ready_ms: number, total_ms: number, ms: numbers, at: time,
+  kind: oneOf(...LIFECYCLE_KINDS),
+  permission: oneOf('default', 'auto_edit', 'never', 'yolo'), model, reasoning: REASONING,
+  harness_options: fields({ model, reasoning_effort: REASONING }),
+  exit_code: exitCode, count: upTo(9999), elapsed_ms: count, had_repo_path: flag, hook_name: oneOf(...LIFECYCLE_HOOKS),
+  runtime: oneOf('k8s', 'agent-runtime'), backend: oneOf('pod', 'sandbox', 'spare'), runner_class: oneOf(...RUNNER_CLASSES), warm: flag,
+  stage: oneOf('unscheduled', 'starting', 'ready', 'ended'), ready_ms: count, total_ms: count,
+  ms: fields(Object.fromEntries(LIFECYCLE_START_STAGES.map((stage) => [stage, count]))),
 });
 
 const LIFECYCLE = {
   ts: time, phase: oneOf('workspace', 'hook', 'secrets', 'services', 'harness', 'runner'), action: oneOf('start', 'end', 'log'),
-  duration_ms: number, success: flag, error: failure, meta: LIFECYCLE_META,
+  duration_ms: count, success: flag, error: failure, meta: LIFECYCLE_META,
 };
-
-const LIMIT = fields({ currency: name, amount });
 
 const BUDGET = {
   trigger: oneOf('llm.call', 'timer', 'final', 'spawn_error'), reason: oneOf('max_tokens exceeded', 'max_cost exceeded'),
-  max_tokens: number, max_cost: LIMIT, currency: name,
+  max_tokens: count, max_cost: fields({ currency, amount }), currency,
   estimated_total: amount, estimated_byok_total: amount, estimated_billed_total: amount,
-  total_tokens: number, weighted_tokens: number, cache_read_tokens: number,
-  cache_read_token_weight: number, cache_read_tokens_excluded: number,
+  total_tokens: count, weighted_tokens: count, cache_read_tokens: count,
+  cache_read_token_weight: amount, cache_read_tokens_excluded: count,
 };
 
 /** The rows of a script step, and toolchain set-up. */
 const STATUS = {
-  kind: name, event_type: name, toolchain_event: name, toolchain: name, image: reference, error_code: failure, code: failure,
-  timestamp: time, timeout_seconds: number, exit_code: number, duration_ms: number,
+  kind: oneOf(...LIFECYCLE_KINDS), event_type: oneOf(...LIFECYCLE_TOOLCHAIN_EVENTS), toolchain_event: oneOf(...LIFECYCLE_TOOLCHAIN_EVENTS),
+  toolchain, error_code: failure, code: failure, timestamp: time, timeout_seconds: count, exit_code: exitCode, duration_ms: count,
 };
 
 /** Every row type that is kept, with the fields that are. */
 const ROWS: Record<string, Record<string, Keep>> = {
   // A harness event: that it happened, when, and the tool's name.
   event: {
-    seq: number, ts: time, kind: oneOf('assistant', 'tool_use', 'tool_result', 'hitl', 'system', 'error'),
-    tool: name, hitl: oneOf('permission', 'question', 'plan_approval'), error: failure,
+    ts: time, kind: oneOf('assistant', 'tool_use', 'tool_result', 'hitl', 'system', 'error'),
+    tool, hitl: oneOf('permission', 'question', 'plan_approval'), error: failure,
   },
   'llm.call': {
-    type: oneOf('llm.call'), ts: time, provider: name, model: reference, source: oneOf('byok', 'managed'), status: oneOf('ok', 'error'),
-    latency_ms: number, usage: USAGE, meta: fields({ correlation_id: name, attempt_id: name, job_id: name }),
+    type: oneOf('llm.call'), ts: time, provider, model, source: oneOf('byok', 'managed'), status: oneOf('ok', 'error'),
+    latency_ms: count, usage: USAGE,
   },
-  system: { event: oneOf('completed'), exitCode: number, durationMs: number },
+  system: { event: oneOf('completed'), exitCode, durationMs: count },
   'budget.summary': BUDGET,
   'budget.exceeded': BUDGET,
-  claude_auth_selected: AUTH,
-  codex_auth_selected: AUTH,
-  claude_auth_failed: AUTH,
+  ...Object.fromEntries(AUTH_EVENTS.map((type) => [type, AUTH])),
   parse_error: {},
   system_error: {},
   spawn_error: { error: () => 'spawn_failed' },
@@ -252,16 +286,22 @@ const PHASE_FAILURES: Record<string, LifecycleFailureCode> = {
 
 /**
  * A log row without its content. A row of a type not named above is kept only
- * as an empty `event`, so that the job still shows signs of life.
- * `harnessFailure` is the code for an error only the harness can explain.
+ * as an empty `event`, so that the job still shows signs of life. `model` is
+ * the one the job names, kept under that name. `failure` is the code for the
+ * row's error when the caller knows it; a set-up phase has its own.
  */
-export function lifecycleLogEntry(type: string, content: unknown, harnessFailure: LifecycleFailureCode = 'harness_failed'): LogEntry {
+export function lifecycleLogEntry(
+  type: string,
+  content: unknown,
+  known: { model?: string; failure?: LifecycleFailureCode } = {},
+): LogEntry {
   const phase = LIFECYCLE_ROW.exec(type)?.[1];
   const rules = phase ? LIFECYCLE : Object.hasOwn(ROWS, type) ? ROWS[type] : undefined;
   if (!rules) return { type: 'event', content: {} };
-  const kept = fields(rules)(content) ?? {};
-  if ('error' in rules && !kept.error && (content as { error?: unknown } | null)?.error) {
-    kept.error = PHASE_FAILURES[phase ?? ''] ?? harnessFailure;
+  const kept = fields(rules)(content, known) ?? {};
+  if ('error' in rules && (content as { error?: unknown } | null)?.error) {
+    if (type === 'event' && known.failure) kept.error = known.failure;
+    kept.error ??= PHASE_FAILURES[phase ?? ''] ?? known.failure ?? 'harness_failed';
   }
   // The renderers know a harness event by its `raw`; nothing of it is kept.
   if (type === 'event' && kept.kind) kept.raw = {};
@@ -272,6 +312,10 @@ export function lifecycleLogEntry(type: string, content: unknown, harnessFailure
 // What a result keeps
 // ---------------------------------------------------------------------------
 
+/** The fields that have a value. */
+const present = <T extends object>(values: T): Partial<T> =>
+  Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined)) as Partial<T>;
+
 const STATUSES = ['waiting', 'success', 'failed', 'prepared'];
 const WAKE_ON = ['child.done', 'children.all_done', 'thread.message'];
 
@@ -280,13 +324,14 @@ const WAKE_ON = ['child.done', 'children.all_done', 'thread.message'];
  * conditions a waiting job wakes on, and a script's exit and error codes.
  */
 export function lifecycleResultJson(resultJson: unknown): Record<string, unknown> | undefined {
-  const { eve, exit_code: exitCode, error_code: errorCode } = (resultJson ?? {}) as Record<string, unknown>;
+  const { eve, exit_code: scriptExit, error_code: errorCode } = (resultJson ?? {}) as Record<string, unknown>;
   const { status, wait } = (eve ?? {}) as { status?: unknown; wait?: { wake_on?: unknown } | null };
   const known = typeof status === 'string' && STATUSES.includes(status.toLowerCase()) ? status.toLowerCase() : undefined;
-  const wakeOn = Array.isArray(wait?.wake_on) ? wait.wake_on.filter((item) => WAKE_ON.includes(item)) : [];
+  const asked = Array.isArray(wait?.wake_on) ? wait.wake_on : [];
+  const wakeOn = WAKE_ON.filter((condition) => asked.includes(condition));
   const kept = {
     ...(known ? { eve: { status: known, ...(wakeOn.length > 0 ? { wait: { wake_on: wakeOn } } : {}) } } : {}),
-    ...(number(exitCode) !== undefined ? { exit_code: exitCode } : {}),
+    ...present({ exit_code: exitCode(scriptExit) }),
     ...(isLifecycleFailureCode(errorCode) ? { error_code: errorCode } : {}),
   };
   return Object.keys(kept).length > 0 ? kept : undefined;
@@ -301,16 +346,19 @@ export function lifecycleResult(result: HarnessResult, fallback?: LifecycleFailu
     exitCode: result.exitCode,
     ...(result.error ? { error: lifecycleFailure(String(result.error), fallback) } : {}),
     ...(resultJson ? { resultJson } : {}),
-    ...(number(result.durationMs) !== undefined ? { durationMs: result.durationMs } : {}),
-    ...(number(result.tokenInput) !== undefined ? { tokenInput: result.tokenInput } : {}),
-    ...(number(result.tokenOutput) !== undefined ? { tokenOutput: result.tokenOutput } : {}),
+    ...present({ durationMs: count(result.durationMs), tokenInput: count(result.tokenInput), tokenOutput: count(result.tokenOutput) }),
   };
 }
 
+/** More commits than one attempt makes; each is a full SHA. */
+const MAX_COMMITS = 100;
+const isSha = (value: unknown): boolean => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
+
+/** What the checkout was and what was committed. Its branch is in the job's own git settings. */
 const GIT = fields({
-  resolved_ref: reference, resolved_sha: name, resolved_branch: reference,
+  resolved_sha: (value) => (isSha(value) ? value : undefined),
   ref_source: oneOf('env_release', 'manifest', 'project_default', 'explicit'), pushed: flag,
-  commits: (value) => (Array.isArray(value) ? value.filter((sha) => name(sha)) : undefined),
+  commits: (value) => (Array.isArray(value) ? value.filter(isSha).slice(0, MAX_COMMITS) : undefined),
 });
 
 /** The same for what a runner pod reports. */
@@ -319,15 +367,44 @@ export function lifecycleRunnerReport(report: RunnerResultReport): RunnerResultR
   const git = GIT(report.git);
   return {
     success: report.success,
-    exit_code: report.exit_code,
+    exit_code: exitCode(report.exit_code) ?? 1,
     ...(report.error ? { error: lifecycleFailure(String(report.error)) } : {}),
     ...(isLifecycleFailureCode(report.error_code) ? { error_code: report.error_code } : {}),
     ...(resultJson ? { result_json: resultJson } : {}),
-    ...(number(report.duration_ms) !== undefined ? { duration_ms: report.duration_ms } : {}),
-    ...(number(report.token_input) !== undefined ? { token_input: report.token_input } : {}),
-    ...(number(report.token_output) !== undefined ? { token_output: report.token_output } : {}),
+    ...present({ duration_ms: count(report.duration_ms), token_input: count(report.token_input), token_output: count(report.token_output) }),
     ...(git ? { git } : {}),
   };
+}
+
+// ---------------------------------------------------------------------------
+// What a runner reports beside its log and result
+// ---------------------------------------------------------------------------
+
+const RESOURCE_COUNTS = {
+  resource_count: upTo(9999), resolved_count: upTo(9999), missing_optional_count: upTo(9999), failed_required_count: upTo(9999),
+};
+const toolchains: Keep = (value) =>
+  (Array.isArray(value) ? VALID_TOOLCHAINS.filter((known) => value.includes(known)) : undefined);
+
+const RUNTIME_META = fields({
+  orgfs_mount: fields({ mode: oneOf('none', 'read', 'write'), mounted: flag }),
+  resource_hydration: fields(RESOURCE_COUNTS),
+  resource_index_path: oneOf('.eve/resources/index.json'),
+  toolchains: fields({
+    execution_mode: oneOf('inline', 'runner'), requested: toolchains, resolved: toolchains, missing: toolchains,
+    source: oneOf('cache_hit', 'installed', 'mixed', 'init_container', 'unavailable'), toolchain, error_code: failure,
+  }),
+  self_check: fields({ mode: oneOf('enforce', 'audit', 'off'), metadata_reachable: flag, kubernetes_reachable: flag, checked_at: time }),
+});
+
+/** What a runner reports for its attempt's `runtime_meta`: flags, counts and fixed names. */
+export function lifecycleRuntimeMeta(meta: unknown): Record<string, unknown> {
+  return RUNTIME_META(meta) ?? {};
+}
+
+/** The payload of a runner's resource hydration event: how many resources, not which. */
+export function lifecycleEventPayload(payload: unknown): Record<string, unknown> {
+  return fields(RESOURCE_COUNTS)(payload) ?? {};
 }
 
 // ---------------------------------------------------------------------------
@@ -339,17 +416,26 @@ type AttemptLogs = {
   listLogs(attemptId: string, afterSeq?: number): Promise<unknown>;
 };
 
+interface LifecycleOnlyAttempt {
+  /** Its full rows while it runs, then none. */
+  rows: LogEntry[] | null;
+  /** The model the job names. */
+  model?: string;
+}
+
+/**
+ * How long an attempt stays marked once it has ended. A killed process can
+ * still log a line after its result; an hour later none is left to.
+ */
+const MARK_AFTER_END_MS = 60 * 60 * 1000;
+
 /**
  * The attempts this process runs that keep their lifecycle only. While one
  * runs, its full rows are held in memory, where the result, the token counts
  * and the failure code are read from them; only filtered rows are written.
  */
 export class LifecycleOnlyAttempts {
-  /**
-   * An attempt's full rows while it runs, then null. The mark outlives the
-   * run because a killed process can still log a line after its result.
-   */
-  private readonly attempts = new Map<string, LogEntry[] | null>();
+  private readonly attempts = new Map<string, LifecycleOnlyAttempt>();
 
   has(attemptId: string): boolean {
     return this.attempts.has(attemptId);
@@ -361,12 +447,17 @@ export class LifecycleOnlyAttempts {
       ...logs,
       appendLog: async (attemptId: string, type: string, content: Record<string, unknown>) => {
         if (!this.has(attemptId)) return logs.appendLog(attemptId, type, content);
-        this.attempts.get(attemptId)?.push({ type, content });
-        const entry = lifecycleLogEntry(type, content, content?.error ? this.failureCode(attemptId, String(content.error)) : undefined);
+        const attempt = this.attempts.get(attemptId);
+        attempt?.rows?.push({ type, content });
+        const entry = lifecycleLogEntry(type, content, {
+          model: attempt?.model,
+          // A harness event's error is the harness's text; the other rows' errors are the platform's.
+          ...(content?.error ? { failure: this.failureCode(attemptId, type === 'event' ? '' : String(content.error)) } : {}),
+        });
         return logs.appendLog(attemptId, entry.type, entry.content);
       },
       listLogs: async (attemptId: string, afterSeq?: number) => {
-        const full = this.attempts.get(attemptId);
+        const full = this.attempts.get(attemptId)?.rows;
         return full ? full.map((entry, index) => ({ seq: index + 1, ...entry })) : logs.listLogs(attemptId, afterSeq);
       },
     };
@@ -377,19 +468,34 @@ export class LifecycleOnlyAttempts {
     const { attemptId } = invocation;
     if (!keepsLifecycleOnly(invocation)) return execute();
     return this.run(attemptId, execute, (result) =>
-      lifecycleResult(result, result.error ? this.failureCode(attemptId, result.error) : undefined));
+      lifecycleResult(result, result.error ? this.failureCode(attemptId, result.error) : undefined), invocation.harness_options?.model);
   }
 
   /** Runs a marked attempt: its rows are filtered, and `reduce` filters what it returns. */
-  async run<R>(attemptId: string, execute: () => Promise<R>, reduce: (result: R) => R): Promise<R> {
-    this.attempts.set(attemptId, []);
+  async run<R>(attemptId: string, execute: () => Promise<R>, reduce: (result: R) => R, model?: string): Promise<R> {
+    const attempt: LifecycleOnlyAttempt = { rows: [], model };
+    this.attempts.set(attemptId, attempt);
     try {
       return reduce(await execute());
     } catch (error) {
       throw new Error(this.failureText(attemptId, error instanceof Error ? error.message : String(error)));
     } finally {
-      this.attempts.set(attemptId, null);
+      attempt.rows = null;
+      setTimeout(() => {
+        if (this.attempts.get(attemptId) === attempt) this.attempts.delete(attemptId);
+      }, MARK_AFTER_END_MS).unref();
     }
+  }
+
+  /**
+   * What a harness's rows add up to. For a marked attempt without its error
+   * text, which can be the model's own words: its failure is named from the
+   * channels that carry only errors (`failureCode`).
+   */
+  extractResults(attemptId: string, rows: LogEntry[]): ExtractedResult {
+    const extracted = extractResults(rows);
+    if (this.has(attemptId)) delete extracted.errorMessage;
+    return extracted;
   }
 
   /** Error text for the process's own output: as it is, or for a marked attempt its code and fixed words. */
@@ -397,11 +503,16 @@ export class LifecycleOnlyAttempts {
     return this.has(attemptId) ? failureText(this.failureCode(attemptId, message)) : message;
   }
 
-  /** The failure code for an attempt's error: the platform's own message, else what the harness reported. */
+  /** An `error` field for `runtime_meta`, whose `error_code` says it: left out for a marked attempt. */
+  errorField(attemptId: string, error: string | undefined): { error?: string } {
+    return this.has(attemptId) ? {} : { error };
+  }
+
+  /** The failure code for an error the platform raised (`message`), else for what the harness reported. */
   failureCode(attemptId: string, message: string): LifecycleFailureCode {
     const platform = platformFailureCode(message);
     if (platform) return platform;
-    const entries = this.attempts.get(attemptId) ?? [];
+    const entries = this.attempts.get(attemptId)?.rows ?? [];
     return harnessFailureCode(harnessErrorText(entries))
       ?? (entries.some((entry) => entry.type === 'lifecycle_harness_start') ? 'harness_failed' : 'job_failed');
   }

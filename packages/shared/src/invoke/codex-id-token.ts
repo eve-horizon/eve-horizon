@@ -161,3 +161,16 @@ export function codexApiKeyOf(authJson: string): string | null {
     return null;
   }
 }
+
+/**
+ * A stored auth.json with the tokens of a refreshed one, and nothing else
+ * that file says: a refresh changes no more than its tokens.
+ */
+export function codexAuthWithTokensOf(refreshed: string, stored: string, now: Date = new Date()): string {
+  const { id_token, access_token, refresh_token } = tokensOf(refreshed) ?? {};
+  return JSON.stringify({
+    ...JSON.parse(stored) as Record<string, unknown>,
+    tokens: { ...tokensOf(stored), id_token, access_token, refresh_token },
+    last_refresh: now.toISOString(),
+  });
+}

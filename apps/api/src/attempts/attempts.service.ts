@@ -149,21 +149,23 @@ export class AttemptsService {
    * Append a log entry to an attempt (internal API for workers)
    */
   async appendLog(attemptId: string, logType: string, content: Record<string, unknown>): Promise<void> {
-    const entry = await this.attemptKeepsLifecycleOnly(attemptId)
-      ? lifecycleLogEntry(logType, content)
-      : { type: logType, content };
+    const lifecycleOnly = await this.lifecycleOnlyJob(attemptId);
+    const entry = lifecycleOnly ? lifecycleLogEntry(logType, content, lifecycleOnly) : { type: logType, content };
     await this.logs.appendLog(attemptId, entry.type, entry.content);
   }
 
-  /** Whether the attempt's job keeps its lifecycle only (its workflow's `hints.log`). 404 when there is no such attempt. */
-  private async attemptKeepsLifecycleOnly(attemptId: string): Promise<boolean> {
-    const [attempt] = await this.db<{ hints: Record<string, unknown> | null }[]>`
-      SELECT j.hints FROM job_attempts a JOIN jobs j ON j.id = a.job_id WHERE a.id = ${attemptId}::uuid
+  /**
+   * The model the attempt's job names, when that job keeps its lifecycle only
+   * (its workflow's `hints.log`); else null. 404 when there is no such attempt.
+   */
+  private async lifecycleOnlyJob(attemptId: string): Promise<{ model?: string } | null> {
+    const [attempt] = await this.db<{ hints: Record<string, unknown> | null; harness_options: { model?: string } | null }[]>`
+      SELECT j.hints, j.harness_options FROM job_attempts a JOIN jobs j ON j.id = a.job_id WHERE a.id = ${attemptId}::uuid
     `;
     if (!attempt) {
       throw new NotFoundException(`Attempt ${attemptId} not found`);
     }
-    return keepsLifecycleOnly(attempt.hints);
+    return keepsLifecycleOnly(attempt.hints) ? { model: attempt.harness_options?.model } : null;
   }
 
   /**
@@ -175,7 +177,7 @@ export class AttemptsService {
     data: { status?: string; result_json?: Record<string, unknown>; result_summary?: string }
   ): Promise<void> {
     const status = data.status ?? null;
-    const lifecycleOnly = await this.attemptKeepsLifecycleOnly(attemptId);
+    const lifecycleOnly = await this.lifecycleOnlyJob(attemptId);
     // Use db.json() to properly serialize JSONB, not JSON.stringify
     const resultJson = (lifecycleOnly ? lifecycleResultJson(data.result_json) : data.result_json) ?? null;
     const resultSummary = lifecycleOnly ? null : data.result_summary ?? null;

@@ -7,17 +7,21 @@ import type { HarnessInvocation, HarnessResult, PreparedAgentJob } from '@eve/sh
 /**
  * A job with `hints.log: lifecycle`, run for real against a harness that says
  * SECRET in every way a harness can: model text, tool input and result, an
- * eve-message block, its json-result summary, a stray line, stderr, and a
- * session file in the checkout. Nothing the service writes, sends, returns or
+ * eve-message block, its json-result summary, a stray line, stderr (which also
+ * poses as a failure of the platform's), and a session file in the checkout. Nothing the service writes, sends, returns or
  * prints may contain it. The same run without the setting shows that each
  * channel is really exercised.
  */
 const SECRET = 'the-private-words';
 
-vi.mock('@eve/shared', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@eve/shared')>()),
-  materializeWorkspaceSkills: vi.fn(async () => ({ materialized: [] })),
-}));
+vi.mock('@eve/shared', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@eve/shared')>();
+  return {
+    ...actual,
+    materializeWorkspaceSkills: vi.fn(async () => ({ materialized: [] })),
+    ensureToolchains: vi.fn(async () => { throw new actual.ToolchainProvisionError(`Setup failed: ${SECRET}`, 'python', 'acme/toolchain-python:1'); }),
+  };
+});
 vi.mock('@eve/db', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@eve/db')>()),
   governingSecurityProfile: vi.fn(async () => 'legacy'),
@@ -43,8 +47,8 @@ process.stdin.on('end', () => {
   out({ seq: 1, ts: new Date().toISOString(), kind: 'tool_use', tool: 'Read', raw: { type: 'tool_use', input: '${SECRET}' } });
   say('\`\`\`eve-message\\n${SECRET}\\n\`\`\`');
   console.log('a stray line: ${SECRET}');
-  console.error('stderr: ${SECRET} 429 too many requests');
-  say('${SECRET}\\n\`\`\`json-result\\n{"eve":{"status":"success","summary":"${SECRET}"}}\\n\`\`\`');
+  console.error('budget_exceeded: ${SECRET} 429 too many requests');
+  say('budget_exceeded: ${SECRET}\\n\`\`\`json-result\\n{"eve":{"status":"success","summary":"${SECRET}"}}\\n\`\`\`');
   process.exitCode = Number(process.argv[2]);
 });
 `;
@@ -86,7 +90,7 @@ function invocationFor(log?: 'lifecycle', extra: Record<string, unknown> = {}): 
   fs.writeFileSync(path.join(repo, 'README.md'), 'hello\n');
   return {
     jobId: 'letters-1', attemptId: ATTEMPT, parentJobId: 'lead-1', agentId: 'sorter', projectId: 'proj_letters', text: SECRET,
-    harness: 'codex', repoUrl: `file://${repo}`, workspacePath: path.join(process.env.WORKSPACE_ROOT!, 'attempt'), ...(log ? { log } : {}), ...extra,
+    harness: 'codex', harness_options: { model: 'gpt-5' }, repoUrl: `file://${repo}`, workspacePath: path.join(process.env.WORKSPACE_ROOT!, 'attempt'), ...(log ? { log } : {}), ...extra,
   } as unknown as HarnessInvocation;
 }
 
@@ -106,13 +110,13 @@ const RELAY = {
 type Run = { result: HarnessResult; rows: Array<{ type: string; content: Record<string, unknown> }>; sent: unknown[]; workspaceLeft: boolean };
 
 /** As a runner pod runs it: no database, rows and messages pushed to the API. */
-async function inRunner(log: 'lifecycle' | undefined, exitCode: number): Promise<Run> {
+async function inRunner(log: 'lifecycle' | undefined, exitCode: number, extra?: Record<string, unknown>): Promise<Run> {
   const rows: Run['rows'] = [];
   const sent: unknown[] = [];
   const record = (kind: string) => vi.fn(async (...args: unknown[]) => { sent.push([kind, ...args]); });
   const client = { emitEvent: record('event'), updateRuntimeMeta: record('meta'), createThreadMessage: record('message'),
     deliverChatProgress: record('chat'), writeBackCredential: record('credential') };
-  const invocation = invocationFor(log);
+  const invocation = invocationFor(log, extra);
   const prepared = { invocation, secrets: [{ key: 'OPENAI_API_KEY', value: 'sk-x', type: 'env_var' }], relay: RELAY,
     rule_profiles: { 'harness.checkout_settings': 'legacy' } } as unknown as PreparedAgentJob;
   const service = withHarness(InvokeService.forRunner(prepared, client as never, { appendLog: (type, content) => { rows.push({ type, content }); } }), exitCode);
@@ -121,7 +125,7 @@ async function inRunner(log: 'lifecycle' | undefined, exitCode: number): Promise
 }
 
 /** As the worker runs it in its own process: rows go straight to the database. */
-async function inWorker(log: 'lifecycle' | undefined, exitCode: number): Promise<Run> {
+async function inWorker(log: 'lifecycle' | undefined, exitCode: number, extra?: Record<string, unknown>): Promise<Run> {
   const rows: Run['rows'] = [];
   const sent: unknown[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string) => (url.endsWith('/secrets/resolve')
@@ -141,7 +145,7 @@ async function inWorker(log: 'lifecycle' | undefined, exitCode: number): Promise
   inner.jobs = { findById: async (id: string) => ({ id, project_id: 'proj_letters', phase: 'active', hints: {} }),
     updateRuntimeMeta: async (...args: unknown[]) => { sent.push(args); }, markExecutionStarted: async () => undefined };
   inner.projects = { findById: async () => ({ id: 'proj_letters', org_id: 'org_letters' }) };
-  const invocation = invocationFor(log);
+  const invocation = invocationFor(log, extra);
   const result = await service.execute(invocation);
   return { result, rows, sent, workspaceLeft: fs.existsSync(invocation.workspacePath) };
 }
@@ -175,6 +179,40 @@ describe.each([['a runner pod', inRunner], ['the worker process', inWorker]])('h
     expect(rows.find((row) => row.type === 'system')?.content).toMatchObject({ event: 'completed', exitCode });
     // The transcript went with the workspace, although this service keeps workspaces.
     expect(workspaceLeft).toBe(false);
+  });
+
+  it('records a failed toolchain by its code, and its error text only without the setting', async () => {
+    const recorded = async (log?: 'lifecycle') => {
+      const { result, sent } = await run(log, 0, { toolchains: ['python'] });
+      expect(result).toMatchObject({ success: false, error: expect.stringMatching(/^toolchain_unavailable: /) });
+      return JSON.stringify(sent.filter((call) => JSON.stringify(call).includes('toolchains')));
+    };
+    expect(await recorded()).toContain(SECRET);
+    const kept = await recorded('lifecycle');
+    expect(kept).toContain('"error_code":"toolchain_unavailable"');
+    expect(kept).not.toContain(SECRET);
+  });
+});
+
+describe('hints.log: lifecycle and a refused credential', () => {
+  it("tells the parent's thread the code, not what the harness said of its key", async () => {
+    const posted = async (log?: 'lifecycle') => {
+      const messages: string[] = [];
+      const invocation = invocationFor(log);
+      const service = InvokeService.forRunner({ invocation, secrets: [], relay: RELAY } as never,
+        { createThreadMessage: async (message: { body: string }) => { messages.push(message.body); } } as never, { appendLog: () => undefined });
+      const inner = service as unknown as {
+        lifecycleOnly: { runHarness(invocation: HarnessInvocation, execute: () => Promise<unknown>): Promise<unknown> };
+        emitClaudeAuthFailed(...args: unknown[]): Promise<string>;
+      };
+      await inner.lifecycleOnly.runHarness(invocation, async () => {
+        await inner.emitClaudeAuthFailed(invocation, null, { reason: 'apiKeySource', apiKeySource: SECRET }, null);
+        return { attemptId: ATTEMPT, success: false, exitCode: 1 };
+      });
+      return messages.join();
+    };
+    expect(await posted()).toContain(SECRET);
+    expect(await posted('lifecycle')).toMatch(/claude_auth_failed: auth_failed: The model provider refused the harness's credential$/);
   });
 });
 

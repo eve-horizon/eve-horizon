@@ -492,7 +492,7 @@ export class ScriptExecutorService {
       if (error instanceof ToolchainProvisionError || errorMessage.startsWith('toolchain_unavailable:')) {
         await this.updateScriptToolchainMeta(attemptId,
           { requested: error instanceof ToolchainProvisionError ? [error.toolchain] : ['browser'],
-            source: 'unavailable', error_code: 'toolchain_unavailable', error: errorMessage,
+            source: 'unavailable', error_code: 'toolchain_unavailable', ...this.lifecycleOnly.errorField(attemptId, errorMessage),
             image: error instanceof ToolchainProvisionError ? error.image : null });
         await this.appendLog(attemptId, 'error', {
           code: 'toolchain_unavailable', message: errorMessage,

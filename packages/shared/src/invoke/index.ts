@@ -225,11 +225,13 @@ export {
   LifecycleOnlyAttempts,
   isLifecycleFailureCode,
   keepsLifecycleOnly,
+  lifecycleEventPayload,
   lifecycleFailure,
   lifecycleLogEntry,
   lifecycleResult,
   lifecycleResultJson,
   lifecycleRunnerReport,
+  lifecycleRuntimeMeta,
   type LifecycleFailureCode,
 } from './log-lifecycle.js';
 
@@ -255,6 +257,6 @@ export {
   type RunnerPodOptions,
   type RunnerResources,
 } from './runner-manifests.js';
-export { codexAccountIdOf, codexApiKeyOf, verifiedCodexAccountId, CODEX_ID_TOKEN_ISSUER, CODEX_ID_TOKEN_JWKS_URL, type Jwks } from './codex-id-token.js';
+export { codexAccountIdOf, codexApiKeyOf, codexAuthWithTokensOf, verifiedCodexAccountId, CODEX_ID_TOKEN_ISSUER, CODEX_ID_TOKEN_JWKS_URL, type Jwks } from './codex-id-token.js';
 export * from './runner-sandbox.js';
 export * from './runner-startup.js';

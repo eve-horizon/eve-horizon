@@ -11,6 +11,13 @@ import type { PreparedScriptJob, RunnerSubmit } from '@eve/shared';
 const SECRET = 'the-private-words';
 
 const runner = vi.hoisted(() => ({ dispatch: vi.fn() }));
+vi.mock('@eve/shared', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@eve/shared')>();
+  return {
+    ...actual,
+    ensureToolchains: vi.fn(async () => { throw new actual.ToolchainProvisionError(`Setup failed: ${SECRET}`, 'python', 'acme/toolchain-python:1'); }),
+  };
+});
 vi.mock('@eve/db', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@eve/db')>()),
   runnerModeFor: vi.fn(async () => ({ profile: 'legacy', podsOnly: false, required: false })),
@@ -52,12 +59,13 @@ async function inRunner(script: Partial<PreparedScriptJob>) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'eve-quiet-script-'));
   made.push(repo);
   const rows: Array<{ type: string; content: Record<string, unknown> }> = [];
+  const meta: unknown[] = [];
   const submit = { project_id: 'proj_letters', job_token: 'job-token', script: {
     command: `echo ${SECRET}; echo ${SECRET} >&2`, timeout_seconds: 20, repo_url: `file://${repo}`, default_branch: 'main', secrets: [], ...script,
   } } as unknown as Pick<RunnerSubmit, 'project_id' | 'job_token'> & { script: PreparedScriptJob };
-  const service = ScriptExecutorService.forRunner(submit as never, { updateRuntimeMeta: async () => undefined } as never,
+  const service = ScriptExecutorService.forRunner(submit as never, { updateRuntimeMeta: async (update: unknown) => { meta.push(update); } } as never,
     { appendLog: (type, content) => { rows.push({ type, content }); } });
-  return { rows, result: await service.execute('letters-1.2', `att-quiet-${process.pid}-${made.length}`) };
+  return { rows, meta, result: await service.execute('letters-1.2', `att-quiet-${process.pid}-${made.length}`) };
 }
 
 describe('hints.log: lifecycle on a script step', () => {
@@ -87,6 +95,14 @@ describe('hints.log: lifecycle on a script step', () => {
     const missing = await inRunner({ log: 'lifecycle', repo_url: `file:///nowhere/${SECRET}` });
     expect(missing.result).toMatchObject({ success: false, error: 'workspace_failed: The workspace could not be prepared' });
     expect(JSON.stringify([slow, missing])).not.toContain(SECRET);
+  });
+
+  it('records a failed toolchain by its code, and its error text only without the setting', async () => {
+    const full = await inRunner({ toolchains: ['python'] });
+    expect(JSON.stringify(full.meta)).toContain(SECRET);
+    const kept = await inRunner({ toolchains: ['python'], log: 'lifecycle' });
+    expect(kept.meta).toEqual([{ toolchains: expect.objectContaining({ error_code: 'toolchain_unavailable' }) }]);
+    expect(JSON.stringify(kept)).not.toContain(SECRET);
   });
 
   it("reads the job's stored hints in the worker, tells the runner pod, and filters what the pod answers", async () => {

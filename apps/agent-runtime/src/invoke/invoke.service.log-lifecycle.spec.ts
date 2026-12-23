@@ -11,11 +11,15 @@ import type { HarnessInvocation, HarnessResult } from '@eve/shared';
  */
 const SECRET = 'the-private-words';
 
-vi.mock('@eve/shared', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@eve/shared')>()),
-  materializeWorkspaceSkills: vi.fn(async () => ({ materialized: [] })),
-  resolveBudgetEnforcementConfig: vi.fn(async () => null),
-}));
+vi.mock('@eve/shared', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@eve/shared')>();
+  return {
+    ...actual,
+    materializeWorkspaceSkills: vi.fn(async () => ({ materialized: [] })),
+    resolveBudgetEnforcementConfig: vi.fn(async () => null),
+    ensureToolchains: vi.fn(async () => { throw new actual.ToolchainProvisionError(`Setup failed: ${SECRET}`, 'python', 'acme/toolchain-python:1'); }),
+  };
+});
 vi.mock('@eve/db', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@eve/db')>()),
   governingSecurityProfile: vi.fn(async () => 'legacy'),
@@ -35,8 +39,8 @@ process.stdin.on('end', () => {
   out({ seq: 1, ts: new Date().toISOString(), kind: 'tool_use', tool: 'Read', raw: { type: 'tool_use', input: '${SECRET}' } });
   say('\`\`\`eve-message\\n${SECRET}\\n\`\`\`');
   console.log('a stray line: ${SECRET}');
-  console.error('stderr: ${SECRET} 429 too many requests');
-  say('${SECRET}\\n\`\`\`json-result\\n{"eve":{"status":"success","summary":"${SECRET}"}}\\n\`\`\`');
+  console.error('budget_exceeded: ${SECRET} 429 too many requests');
+  say('budget_exceeded: ${SECRET}\\n\`\`\`json-result\\n{"eve":{"status":"success","summary":"${SECRET}"}}\\n\`\`\`');
   process.exitCode = EXIT_CODE;
 });
 `;
@@ -82,7 +86,7 @@ const JOBS: Record<string, unknown> = {
   'lead-1': { hints: { coordination: { thread_id: 'thr_lead' } }, project_id: 'proj_letters' },
 };
 
-async function run(log: 'lifecycle' | undefined, exitCode: number) {
+async function run(log: 'lifecycle' | undefined, exitCode: number, extra: Record<string, unknown> = {}) {
   const rows: Array<{ type: string; content: Record<string, unknown> }> = [];
   const sent: unknown[] = [];
   const db = Object.assign(async (strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -105,7 +109,7 @@ async function run(log: 'lifecycle' | undefined, exitCode: number) {
     updateRuntimeMeta: async (...args: unknown[]) => { sent.push(args); }, markExecutionStarted: async () => undefined };
   const invocation = {
     jobId: 'letters-1', attemptId: ATTEMPT, parentJobId: 'lead-1', agentId: 'sorter', projectId: 'proj_letters', text: SECRET,
-    harness: 'codex', repoUrl: `file://${repo}`, workspacePath: path.join(process.env.WORKSPACE_ROOT!, 'attempt'), ...(log ? { log } : {}),
+    harness: 'codex', harness_options: { model: 'gpt-5' }, repoUrl: `file://${repo}`, workspacePath: path.join(process.env.WORKSPACE_ROOT!, 'attempt'), ...(log ? { log } : {}), ...extra,
   } as unknown as HarnessInvocation;
   const result: HarnessResult = await service.execute(invocation);
   return { result, rows, sent, workspaceLeft: fs.existsSync(invocation.workspacePath) };
@@ -136,5 +140,17 @@ describe('hints.log: lifecycle in the agent runtime', () => {
     expect(rows.filter((row) => row.type === 'event').map((row) => row.content.tool).filter(Boolean)).toEqual(['Read']);
     expect(rows.find((row) => row.type === 'lifecycle_harness_end')?.content).toMatchObject({ success: exitCode === 0, duration_ms: expect.any(Number) });
     expect(workspaceLeft).toBe(false);
+  });
+
+  it('records a failed toolchain by its code, and its error text only without the setting', async () => {
+    const recorded = async (log?: 'lifecycle') => {
+      const { result, rows, sent } = await run(log, 0, { toolchains: ['python'] });
+      expect(result.success).toBe(false);
+      return JSON.stringify([rows, sent]);
+    };
+    expect(await recorded()).toContain(SECRET);
+    const kept = await recorded('lifecycle');
+    expect(kept).toContain('"error_code":"toolchain_unavailable"');
+    expect(kept).not.toContain(SECRET);
   });
 });

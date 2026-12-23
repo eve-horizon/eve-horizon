@@ -365,7 +365,8 @@ permissions).
 | Invalid `depends_on` references | `Step '{name}' depends on unknown step '{ref}' in workflow '{workflow}'` |
 | Invalid `env_overrides` | Uses job `env_overrides` validation: uppercase keys, no reserved runtime env vars, only `${secret.KEY}` expressions, and 4 KB merged payload limit |
 | Invalid `scope` | Uses access binding scope validation: arrays for path prefixes, env DB identifiers, and Cloud FS mount ids |
-| Invalid `hints.log` | `hints.log takes one value, "lifecycle"; leave it out to keep full logs`. Also refused on a single step and in `x-eve.defaults`, since it applies to a whole workflow |
+| Invalid `hints.log` | `hints.log takes one value, "lifecycle"; leave it out to keep full logs` |
+| `log: lifecycle` anywhere but `workflows.<name>.hints` (a step, an agent, a pipeline, `x-eve.defaults`), or spelt `Log`, `logs` or `logging` | `this has no effect here; to keep content out of the logs, set log: lifecycle in workflows.<name>.hints`. An input, argument or environment variable called `log` is not this setting and is accepted |
 
 ## Invocation
 
@@ -470,10 +471,23 @@ what happened and drops what was said:
 
 The content is dropped in the process that runs the harness or script (the
 runner pod, or the worker or agent runtime for an inline run), before a log row,
-result or error leaves it. The API's runner routes and the orchestrator drop it
-again, which covers an older runner image and job code that uses its own token.
-What is kept is a fixed list: a row type, field or value that is not on it is
-dropped, so a harness that changes its output loses detail and leaks nothing.
+result or error leaves it. The API applies the same filter to everything a
+runner sends (its log, events, findings, `runtime_meta`, result and refreshed
+credential; it takes no thread messages), and the orchestrator to the result it
+receives. That covers an older runner image, and job code that calls the runner's
+routes with its own token.
+
+What is kept is a fixed list. A row type, a field or a value that is not on it is
+dropped, so a harness that changes its output loses detail. Names are kept only
+when Eve knows them already:
+
+- A tool of the harness's own keeps its name. An MCP tool is `mcp`, any other
+  name is `other`.
+- A model keeps its name when the job names it (`harness_options.model`, or its
+  profile's) or it is on Eve's built-in rate card. Any other is `other`, and its
+  tokens have no price in the receipt.
+- Numbers and times have a bounded length, and a runner pod reports its commits
+  by full SHA, at most 100.
 
 **Who can set it.** Only the synced manifest. Creating a job (singly or in a
 batch) with `hints.log` is refused, a PATCH keeps the job's own value and refuses
@@ -489,7 +503,8 @@ started with; run the workflow again after changing the manifest.
 `spawn_failed`, `auth_failed`, `quota_exceeded`, `rate_limited`,
 `provider_overloaded`, `context_too_long`, `model_unavailable`, `model_refused`,
 `turn_limit`, `network_error`, `harness_failed` or `job_failed`. The provider
-codes are read from the harness's error output, never from the model's words.
+codes are read from the harness's error output, and the others from errors Eve
+itself raised, never from the model's words.
 
 **What follows from it:**
 
@@ -508,13 +523,48 @@ codes are read from the harness's error output, never from the model's words.
   (`description`, `hints.request_json`). Pass a reference to private content, not
   the content.
 - The names, labels and metadata of resources attached to the run.
-- Anything the job itself sends or saves: commits and pushes its git controls
-  ask for, documents, messages, calls to app APIs, and jobs it creates, which do
-  not inherit the setting.
+- Commits and pushes that the job's git controls ask for.
+- Whatever job code sends elsewhere: see the next section.
 - What the model provider keeps, and any telemetry the harness is configured to
   send.
+- The runner pod's own disk and termination message, until the pod is deleted.
 - A release in progress. Rely on it once the API, orchestrator, worker, runner
   image and agent runtime all run a release that has it.
+
+#### Job code that sends content itself
+
+The setting keeps content out of what Eve records about a job. It does not stop
+a job from writing content somewhere, and a model that reads other people's text
+can be talked into it. A job that has a shell, or another way to make a request,
+holds a job token, and each permission on that token opens routes that store what
+they are sent:
+
+| Permission | Given by default to | What it can store text in |
+|------------|---------------------|---------------------------|
+| `jobs:write` | Agent, script and `run` steps | New jobs (which do not take the setting), a continued attempt's prompt, a job's title, description, labels, hints and harness options, submit summaries, release and review notes, attachments |
+| `threads:write` | Agent steps | Thread messages and events, new org threads, app conversation events |
+| `envs:write`, `envdb:write` | Script steps | Environment settings and deploy inputs, SQL and migrations |
+| `jobs:read` | All of them | Nothing in Eve. With `with_apis`, a token for the linked app's own API |
+| Any other | Steps and agents that declare it | What it is for: `orgdocs:write` and `orgfs:write` files, `events:write` events, `notifications:send` and `chat:write` messages, `workflows:write` workflow input, `secrets:write` secrets |
+
+The runner's routes need no permission, only the token. They store no text, but
+job code that calls them chooses what the rows and the result say: which known
+tools, models and failure codes, how many tokens, how long. Someone could encode
+a message in those numbers. A refreshed Codex credential also carries an opaque
+refresh token of the sender's choosing, into the encrypted secret store.
+
+To close these, for a job that reads text you do not trust:
+
+- Give each step `permissions: [jobs:read]`. The list takes the place of the
+  defaults, unless the step's agent declares `access.permissions`: those are added
+  to the defaults, and the step's list is not used.
+- Leave the agent no shell and no web tool, or limit where its pod can connect
+  with `x-eve.egress.hosts` under the `strict` profile
+  ([egress policies](egress-policies.md)). Without either, a job can send content
+  to any address it can reach.
+
+A model with no such tool can still choose which tools it calls, in what order,
+and how long it talks, all of which the log shows.
 
 ## Triggers (Manifest)
 

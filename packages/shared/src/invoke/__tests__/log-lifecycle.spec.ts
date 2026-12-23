@@ -1,13 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { HarnessInvocation, HarnessResult } from '../../types/harness.js';
 import { JOB_CANCELLED } from '../job-cancellation.js';
-import { extractResults } from '../result-extraction.js';
 import {
   LifecycleOnlyAttempts,
   keepsLifecycleOnly,
+  lifecycleEventPayload,
   lifecycleLogEntry,
   lifecycleResult,
+  lifecycleResultJson,
   lifecycleRunnerReport,
+  lifecycleRuntimeMeta,
 } from '../log-lifecycle.js';
 
 /**
@@ -28,7 +30,9 @@ const assistant = event({
 }, { kind: 'tool_use', tool: 'Read' });
 
 const attemptId = '00000000-0000-0000-0000-00000000000a';
-const invocation = (log?: 'lifecycle') => ({ attemptId, jobId: 'shop-1', ...(log ? { log } : {}) }) as unknown as HarnessInvocation;
+const invocation = (log?: 'lifecycle', model?: string) =>
+  ({ attemptId, jobId: 'shop-1', ...(log ? { log } : {}), ...(model ? { harness_options: { model } } : {}) }) as unknown as HarnessInvocation;
+const SHA = 'a'.repeat(40);
 
 describe('keepsLifecycleOnly', () => {
   it('is on for the setting and for any other value a job carries, and off without one', () => {
@@ -40,10 +44,30 @@ describe('keepsLifecycleOnly', () => {
 });
 
 describe('lifecycleLogEntry', () => {
-  it("keeps a harness event's order, time, kind and tool name", () => {
+  it("keeps a harness event's time, kind and tool name", () => {
     expect(lifecycleLogEntry('event', assistant)).toEqual({
-      type: 'event', content: { seq: 4, ts, kind: 'tool_use', tool: 'Read', raw: {} },
+      type: 'event', content: { ts, kind: 'tool_use', tool: 'Read', raw: {} },
     });
+  });
+
+  it("keeps the name of a harness's own tool, and of any other only that it is one", () => {
+    const tool = (name: unknown) => lifecycleLogEntry('event', event({}, { kind: 'tool_use', tool: name })).content.tool;
+    for (const own of ['Bash', 'Task', 'shell', 'run_shell_command', 'edit']) expect(tool(own)).toBe(own);
+    expect(tool('mcp__shop__find_order')).toBe('mcp');
+    for (const invented of ['the-private-words', 'Bash2', 'constructor', '']) expect(tool(invented)).toBe('other');
+    for (const kept of ['mcp', 'other']) expect(tool(kept)).toBe(kept);
+    expect(tool({ name: 'Bash' })).toBeUndefined();
+  });
+
+  it("keeps a model the job names or Eve's rate card knows", () => {
+    const model = (name: string, configured?: string) =>
+      lifecycleLogEntry('llm.call', { type: 'llm.call', provider: 'anthropic', model: name }, { model: configured }).content.model;
+    expect(model('claude-opus-5')).toBe('claude-opus-5');
+    expect(model('anthropic/claude-sonnet-4-6-20260101')).toBe('claude-sonnet-4-6');
+    expect(model('shop-tuned-1', 'shop-tuned-1')).toBe('shop-tuned-1');
+    expect(model('shop-tuned-1-20260101', 'shop-tuned-1')).toBe('shop-tuned-1');
+    expect(model('the-private-words', 'shop-tuned-1')).toBe('other');
+    expect(model('the-private-words')).toBe('other');
   });
 
   it('keeps no content from any harness event or stream row', () => {
@@ -77,6 +101,43 @@ describe('lifecycleLogEntry', () => {
     }
   });
 
+  /**
+   * Job code can send any row. Each of these is one word, a run of digits or
+   * a list, so it passes for a name, a number or a time unless the field
+   * knows better. What a row keeps of them has a small, fixed size.
+   */
+  it('keeps no field that would carry chosen text or chosen digits', () => {
+    const word = 'the-private-words';
+    const digits = '7'.repeat(5000);
+    const words = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`${word}-${i}`, i]));
+    const auth = {
+      event: word, harness: word, source: word, secret_key: word, scope_type: word, scope_id: word, token_class: word, apiKeySource: word,
+    };
+    const usage = { input_tokens: 1e300, output_tokens: -1, cache_read_tokens: digits, reasoning_tokens: 1.5 };
+    const rows: Array<[string, Record<string, unknown>]> = [
+      ['event', { seq: 1e300, ts: `2026-01-02T03:04:05.${digits}Z`, kind: word, tool: word, hitl: word }],
+      ['event', { ts: `20${digits}`, kind: 'tool_use', tool: `mcp__${word}` }],
+      ['event', { ts: '2026-99-99T99:99:99.999Z', kind: 'tool_use', tool: 'Bash' }],
+      ['llm.call', { type: word, ts: word, provider: word, model: word, source: word, status: word, latency_ms: 1e300, usage, meta: { job_id: word, correlation_id: word } }],
+      ['budget.summary', { currency: word, estimated_total: digits, estimated_byok_total: `0.${digits}`, max_cost: { currency: word, amount: 1e300 }, total_tokens: 1e300, cache_read_token_weight: digits }],
+      ['lifecycle_runner_log', { ts: digits, phase: 'runner', action: 'log', duration_ms: 1e300, meta: {
+        ...auth, kind: word, ms: { ...words, pull: 1e300 }, at: word, node: word, pod_name: word, namespace: word, runtime: word, backend: word,
+        runner_class: word, stage: word, hook_name: word, job_id: word, attempt_id: word, request_id: word, permission: word, variant: word,
+        model: word, reasoning: word, harness_options: { variant: word, model: word, reasoning_effort: word }, count: 1e300, pid: 1e300, exit_code: 1e300,
+      } }],
+      ['claude_auth_selected', auth],
+      ['status', { kind: word, event_type: word, toolchain_event: word, toolchain: word, image: word, error_code: word, code: word, timestamp: digits, exit_code: 1e300 }],
+      ['output', { stream: word, timestamp: digits }],
+      ['system', { event: word, exitCode: 1e300, durationMs: 1e300 }],
+    ];
+    for (const [type, content] of rows) {
+      const kept = lifecycleLogEntry(type, content);
+      clean(kept);
+      expect(JSON.stringify(kept)).not.toMatch(/7{20}|e\+?300/);
+      expect(JSON.stringify(kept).length, type).toBeLessThan(250);
+    }
+  });
+
   it('drops the content and the type of a row it does not know', () => {
     for (const type of [SECRET, 'message', 'constructor', '__proto__', 'lifecycle_other_end']) {
       expect(lifecycleLogEntry(type, { text: SECRET, kind: 'assistant' })).toEqual({ type: 'event', content: {} });
@@ -86,11 +147,10 @@ describe('lifecycleLogEntry', () => {
 
   it('keeps usage, model and cost whole', () => {
     const call = {
-      type: 'llm.call', ts, provider: 'anthropic', model: 'claude-opus-4-1@20250805', source: 'byok', status: 'ok', latency_ms: null,
+      type: 'llm.call', ts, provider: 'anthropic', model: 'claude-opus-4-8', source: 'byok', status: 'ok', latency_ms: null,
       usage: { input_tokens: 10, output_tokens: 20, cache_read_tokens: 30, cache_write_tokens: 40, reasoning_tokens: 50 },
-      meta: { attempt_id: attemptId, job_id: 'shop-1' },
     };
-    expect(lifecycleLogEntry('llm.call', call)).toEqual({ type: 'llm.call', content: call });
+    expect(lifecycleLogEntry('llm.call', { ...call, meta: { attempt_id: attemptId, job_id: 'shop-1' } })).toEqual({ type: 'llm.call', content: call });
     const budget = {
       trigger: 'final', max_tokens: 100, max_cost: { currency: 'usd', amount: 5 }, currency: 'usd', estimated_total: '0.123456',
       estimated_byok_total: '0.120000', estimated_billed_total: '0.003456', total_tokens: 150, weighted_tokens: 90,
@@ -101,14 +161,16 @@ describe('lifecycleLogEntry', () => {
   });
 
   it('keeps the rows receipts and watchdogs read', () => {
-    const start = { ts, phase: 'harness', action: 'start', meta: { harness: 'claude', permission: 'yolo', model: 'claude-opus-4-6[1m]', harness_options: { variant: 'fast' } } };
-    expect(lifecycleLogEntry('lifecycle_harness_start', start)).toEqual({ type: 'lifecycle_harness_start', content: start });
+    const start = { ts, phase: 'harness', action: 'start', meta: { harness: 'claude', permission: 'yolo', model: 'claude-opus-4-6[1m]', harness_options: { reasoning_effort: 'high' } } };
+    expect(lifecycleLogEntry('lifecycle_harness_start', start, { model: 'claude-opus-4-6[1m]' })).toEqual({ type: 'lifecycle_harness_start', content: start });
     const end = { ts, phase: 'workspace', action: 'end', duration_ms: 812, success: true, meta: { had_repo_path: false } };
     expect(lifecycleLogEntry('lifecycle_workspace_end', end)).toEqual({ type: 'lifecycle_workspace_end', content: end });
     const completed = { event: 'completed', exitCode: 0, durationMs: 90 };
     expect(lifecycleLogEntry('system', completed)).toEqual({ type: 'system', content: completed });
-    const auth = { event: 'claude_auth_selected', harness: 'claude', source: 'secret', secret_key: 'ANTHROPIC_API_KEY', scope_type: 'org', scope_id: 'org_acme' };
-    expect(lifecycleLogEntry('claude_auth_selected', { ...auth, home: '/tmp/x y' })).toEqual({ type: 'claude_auth_selected', content: auth });
+    const ready = { ts, phase: 'runner', action: 'log', meta: { kind: 'runner_submitted', total_ms: 3100, ms: { worker: 12, pull: 0, volume: null, total: 3100 } } };
+    expect(lifecycleLogEntry('lifecycle_runner_log', ready)).toEqual({ type: 'lifecycle_runner_log', content: ready });
+    const auth = { event: 'claude_auth_selected', harness: 'claude', selected: true, source: 'eve-secret', secret_key: 'ANTHROPIC_API_KEY', scope_type: 'org' };
+    expect(lifecycleLogEntry('claude_auth_selected', { ...auth, scope_id: 'org_acme', home: '/tmp/x y' })).toEqual({ type: 'claude_auth_selected', content: auth });
   });
 
   it('names a failed phase by a code', () => {
@@ -122,7 +184,7 @@ describe('lifecycleLogEntry', () => {
 
   it('changes nothing when applied again', () => {
     const rows = [
-      lifecycleLogEntry('event', { ...assistant, error: SECRET }, 'rate_limited'),
+      lifecycleLogEntry('event', { ...assistant, error: SECRET }, { failure: 'rate_limited' }),
       lifecycleLogEntry('spawn_error', { error: SECRET }),
       lifecycleLogEntry('lifecycle_hook_end', { ts, phase: 'hook', action: 'end', error: SECRET, meta: {} }),
       lifecycleLogEntry('error', { code: 'script_timeout', message: SECRET, exit_code: 124 }),
@@ -150,6 +212,9 @@ describe('lifecycleResult', () => {
     }
     expect(lifecycleResult({ ...full, resultJson: { eve: { status: 'waiting', wait: { wake_on: ['child.done', SECRET] } } } }).resultJson)
       .toEqual({ eve: { status: 'waiting', wait: { wake_on: ['child.done'] } } });
+    const many = Array.from({ length: 5000 }, (_, i) => ['child.done', 'thread.message'][i % 2]);
+    expect(lifecycleResultJson({ eve: { status: 'waiting', wait: { wake_on: many } }, exit_code: 1e300 }))
+      .toEqual({ eve: { status: 'waiting', wait: { wake_on: ['child.done', 'thread.message'] } } });
     for (const resultJson of [{ eve: { status: SECRET } }, { eve: SECRET }, { answer: SECRET }, undefined] as never[]) {
       expect(lifecycleResult({ ...full, resultJson })).not.toHaveProperty('resultJson');
     }
@@ -177,14 +242,57 @@ describe('lifecycleRunnerReport', () => {
     const report = lifecycleRunnerReport({
       success: false, exit_code: 124, error: SECRET, error_code: 'script_timeout', result_text: SECRET, stdout: SECRET, stderr: SECRET,
       result_json: { stdout: SECRET, stderr: SECRET, exit_code: 124, error_code: 'script_timeout' }, duration_ms: 9, token_input: 1, token_output: 2,
-      git: { resolved_ref: 'refs/heads/main', resolved_sha: 'abc123', pushed: false, commits: ['def456', SECRET] },
+      git: { resolved_ref: 'the-private-words', resolved_branch: 'the-private-words', resolved_sha: SHA, ref_source: 'explicit', pushed: false, commits: [SHA, 'def456', SECRET] },
       [SECRET]: SECRET,
     } as never);
     expect(report).toEqual({
       success: false, exit_code: 124, error: 'job_failed: The job failed', error_code: 'script_timeout',
       result_json: { exit_code: 124, error_code: 'script_timeout' }, duration_ms: 9, token_input: 1, token_output: 2,
-      git: { resolved_ref: 'refs/heads/main', resolved_sha: 'abc123', pushed: false, commits: ['def456'] },
+      git: { resolved_sha: SHA, ref_source: 'explicit', pushed: false, commits: [SHA] },
     });
+    clean(report);
+  });
+
+  it('keeps at most 100 commits, and numbers of a bounded size', () => {
+    const report = lifecycleRunnerReport({
+      success: true, exit_code: 1e300, duration_ms: 1e300, token_input: -5, token_output: 1e300, error_code: 'the-private-words',
+      git: { resolved_sha: 'the-private-words', commits: Array.from({ length: 5000 }, () => SHA) },
+    } as never);
+    expect(report).toEqual({ success: true, exit_code: 1, git: { commits: Array.from({ length: 100 }, () => SHA) } });
+  });
+});
+
+describe('what a runner reports beside its log and result', () => {
+  it("keeps a hydration event's counts", () => {
+    expect(lifecycleEventPayload({ job_id: SECRET, resolved_count: 3, missing_optional_count: 1, failed_required_count: 0, resources: [{ uri: SECRET }], [SECRET]: 1, note: SECRET }))
+      .toEqual({ resolved_count: 3, missing_optional_count: 1, failed_required_count: 0 });
+    expect(lifecycleEventPayload({ resource_count: 1e300 })).toEqual({});
+    for (const payload of [SECRET, null, [SECRET]]) expect(lifecycleEventPayload(payload)).toEqual({});
+  });
+
+  it("keeps runtime_meta's flags, counts and fixed names", () => {
+    expect(lifecycleRuntimeMeta({
+      orgfs_mount: { mode: 'read', mounted: true, allow_prefixes: [SECRET], read_only_prefixes: [SECRET] },
+      resource_hydration: { resolved_count: 2, failed_required_count: 0, resources: [{ uri: SECRET, local_path: SECRET }] },
+      resource_index_path: '.eve/resources/index.json',
+      browser: { playwright: SECRET, chromium: 'the-private-words', box: { x: 1 } },
+      toolchains: {
+        execution_mode: 'runner', requested: ['python', 'python', SECRET], resolved: [], missing: ['python'], source: 'unavailable',
+        toolchain: 'python', error_code: 'toolchain_unavailable', error: SECRET, image: 'the-private-words', events: { [SECRET]: [SECRET] }, image_ids: { python: SECRET },
+      },
+      self_check: { mode: 'enforce', metadata_reachable: false, kubernetes_reachable: false, checked_at: ts, [SECRET]: SECRET },
+      [SECRET]: SECRET,
+    })).toEqual({
+      orgfs_mount: { mode: 'read', mounted: true },
+      resource_hydration: { resolved_count: 2, failed_required_count: 0 },
+      resource_index_path: '.eve/resources/index.json',
+      toolchains: {
+        execution_mode: 'runner', requested: ['python'], resolved: [], missing: ['python'], source: 'unavailable',
+        toolchain: 'python', error_code: 'toolchain_unavailable',
+      },
+      self_check: { mode: 'enforce', metadata_reachable: false, kubernetes_reachable: false, checked_at: ts },
+    });
+    expect(lifecycleRuntimeMeta({ resource_index_path: SECRET, toolchains: SECRET, self_check: { mode: 'the-private-words' } })).toEqual({ self_check: {} });
   });
 });
 
@@ -199,10 +307,11 @@ describe('LifecycleOnlyAttempts', () => {
     return { attempts, logs, written };
   }
 
-  const harnessRun = (logs: ReturnType<typeof attemptLog>['logs'], raws: Array<Record<string, unknown>>, exitCode: number) => async (): Promise<HarnessResult> => {
+  /** What the worker and the agent runtime do around a harness process. */
+  const harnessRun = ({ attempts, logs }: Pick<ReturnType<typeof attemptLog>, 'attempts' | 'logs'>, raws: Array<Record<string, unknown>>, exitCode: number) => async (): Promise<HarnessResult> => {
     await logs.appendLog(attemptId, 'lifecycle_harness_start', { ts, phase: 'harness', action: 'start', meta: { harness: 'claude' } });
     for (const raw of raws) await logs.appendLog(attemptId, 'event', event(raw));
-    const { resultText, resultJson, errorMessage, tokenInput, tokenOutput } = extractResults(await logs.listLogs(attemptId) as never);
+    const { resultText, resultJson, errorMessage, tokenInput, tokenOutput } = attempts.extractResults(attemptId, await logs.listLogs(attemptId) as never);
     return { attemptId: attemptId as never, success: exitCode === 0, exitCode, resultText, resultJson, tokenInput, tokenOutput,
       ...(exitCode === 0 ? {} : { error: errorMessage ?? `Process exited with code ${exitCode}` }) };
   };
@@ -224,7 +333,7 @@ describe('LifecycleOnlyAttempts', () => {
   it('writes filtered rows and still reads the status and usage from the full ones', async () => {
     const { attempts, logs, written } = attemptLog();
     const text = `${SECRET}\n\`\`\`json-result\n{"eve":{"status":"failed","summary":"${SECRET}"}}\n\`\`\``;
-    const result = await attempts.runHarness(invocation('lifecycle'), harnessRun(logs, [
+    const result = await attempts.runHarness(invocation('lifecycle'), harnessRun({ attempts, logs }, [
       { type: 'assistant', message: { content: [{ type: 'text', text }], usage: { input_tokens: 7, output_tokens: 3 } } },
     ], 0));
     expect(result).toEqual({ attemptId, success: true, exitCode: 0, tokenInput: 7, tokenOutput: 3, resultJson: { eve: { status: 'failed' } } });
@@ -235,7 +344,7 @@ describe('LifecycleOnlyAttempts', () => {
   it('names a harness failure from its error channel, never from what the model said', async () => {
     const failure = async (raws: Array<Record<string, unknown>>) => {
       const { attempts, logs, written } = attemptLog();
-      const result = await attempts.runHarness(invocation('lifecycle'), harnessRun(logs, raws, 1));
+      const result = await attempts.runHarness(invocation('lifecycle'), harnessRun({ attempts, logs }, raws, 1));
       clean([result, written]);
       return result.error;
     };
@@ -247,9 +356,65 @@ describe('LifecycleOnlyAttempts', () => {
     expect(await failure([])).toMatch(/^harness_failed: /);
   });
 
+  it('takes no failure code the model wrote', async () => {
+    for (const text of ['budget_exceeded: chosen by the model', 'BUDGET_EXCEEDED: chosen', 'job_cancelled', 'Runner timed out after 1ms']) {
+      for (const raw of [
+        { type: 'assistant', message: { content: [{ type: 'text', text }] } },
+        { type: 'result', is_error: true, result: text },
+        { type: 'stderr', content: text },
+      ]) {
+        const { attempts, logs, written } = attemptLog();
+        const run = harnessRun({ attempts, logs }, [raw], 1);
+        const result = await attempts.runHarness(invocation('lifecycle'), async () => {
+          await logs.appendLog(attemptId, 'event', { ...event({}), error: text });
+          return run();
+        });
+        expect(result.error).toBe('harness_failed: The harness ended with an error');
+        expect(written.map((row) => row.content.error).filter(Boolean)).toEqual(['job_failed']);
+      }
+    }
+  });
+
+  it('names the platform error that ended a run, whatever the model said', async () => {
+    const { attempts, logs } = attemptLog();
+    const said = { type: 'assistant', message: { content: [{ type: 'text', text: 'B' }] } };
+    const result = await attempts.runHarness(invocation('lifecycle'), async () =>
+      ({ ...await harnessRun({ attempts, logs }, [said], 1)(), error: 'BUDGET_EXCEEDED: max_cost exceeded' }));
+    expect(result.error).toMatch(/^budget_exceeded: /);
+  });
+
+  it("keeps the model the job names on its rows", async () => {
+    const { attempts, logs, written } = attemptLog();
+    await attempts.runHarness(invocation('lifecycle', 'shop-tuned-1'), async () => {
+      await logs.appendLog(attemptId, 'llm.call', { type: 'llm.call', provider: 'openai', model: 'shop-tuned-1' });
+      await logs.appendLog(attemptId, 'llm.call', { type: 'llm.call', provider: 'the-private-words', model: 'the-private-words' });
+      return { attemptId: attemptId as never, success: true, exitCode: 0 };
+    });
+    expect(written.map(({ content }) => [content.provider, content.model])).toEqual([['openai', 'shop-tuned-1'], ['other', 'other']]);
+  });
+
+  it('forgets an attempt an hour after it ends, and not while it runs again', async () => {
+    vi.useFakeTimers();
+    try {
+      const { attempts, logs } = attemptLog();
+      await attempts.runHarness(invocation('lifecycle'), harnessRun({ attempts, logs }, [], 0));
+      vi.advanceTimersByTime(59 * 60 * 1000);
+      expect(attempts.has(attemptId)).toBe(true);
+      await attempts.runHarness(invocation('lifecycle'), async () => {
+        vi.advanceTimersByTime(2 * 60 * 1000);
+        expect(attempts.has(attemptId)).toBe(true);
+        return { attemptId: attemptId as never, success: true, exitCode: 0 };
+      });
+      vi.advanceTimersByTime(60 * 60 * 1000);
+      expect(attempts.has(attemptId)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps filtering a row that arrives after the result', async () => {
     const { attempts, logs, written } = attemptLog();
-    await attempts.runHarness(invocation('lifecycle'), harnessRun(logs, [], 0));
+    await attempts.runHarness(invocation('lifecycle'), harnessRun({ attempts, logs }, [], 0));
     await logs.appendLog(attemptId, 'spawn_error', { error: SECRET });
     await logs.appendLog(attemptId, 'system_error', { content: SECRET });
     expect(written.slice(-2).map((row) => row.content)).toEqual([{ error: 'spawn_failed' }, {}]);
@@ -263,7 +428,7 @@ describe('LifecycleOnlyAttempts', () => {
 
   it('filters one attempt and leaves another in the same process alone', async () => {
     const { attempts, logs, written } = attemptLog();
-    await attempts.runHarness(invocation('lifecycle'), harnessRun(logs, [], 0));
+    await attempts.runHarness(invocation('lifecycle'), harnessRun({ attempts, logs }, [], 0));
     await logs.appendLog('other-attempt', 'event', { raw: { text: SECRET } });
     expect(written.at(-1)).toEqual({ attemptId: 'other-attempt', type: 'event', content: { raw: { text: SECRET } } });
   });

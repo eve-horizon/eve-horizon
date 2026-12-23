@@ -63,8 +63,8 @@ export class AttemptsRunnerController {
     @Headers('authorization') authorization: string | undefined,
     @Body() body: { meta?: unknown },
   ): Promise<void> {
-    await this.runner.authorize(jobId, attemptId, authorization);
-    await this.runner.updateRuntimeMeta(attemptId, body?.meta);
+    const token = await this.runner.authorize(jobId, attemptId, authorization);
+    await this.runner.updateRuntimeMeta(token, attemptId, body?.meta);
   }
 
   @Public()

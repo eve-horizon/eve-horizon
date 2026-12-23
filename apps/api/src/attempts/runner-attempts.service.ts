@@ -32,10 +32,13 @@ import {
   RUNNER_WRITABLE_CREDENTIALS,
   codexAccountIdOf,
   codexApiKeyOf,
+  codexAuthWithTokensOf,
   generateEventId,
   keepsLifecycleOnly,
+  lifecycleEventPayload,
   lifecycleLogEntry,
   lifecycleRunnerReport,
+  lifecycleRuntimeMeta,
   projectThreadId,
   verifiedCodexAccountId,
   type Jwks,
@@ -108,13 +111,14 @@ export class RunnerAttemptsService {
   }
 
   /**
-   * Whether the job keeps its lifecycle only (its workflow's `hints.log`). The
-   * runner has already dropped the content; these routes drop it again, since
-   * job code holds the same token and an older runner image may not know the
-   * setting.
+   * The job, when it keeps its lifecycle only (its workflow's `hints.log`).
+   * The runner has already dropped the content; every route here drops it
+   * again, since job code holds the same token and an older runner image may
+   * not know the setting. `model` is the one the job names.
    */
-  private async jobKeepsLifecycleOnly(token: JobTokenPayload): Promise<boolean> {
-    return keepsLifecycleOnly((await this.jobs.findById(token.job_id))?.hints);
+  private async lifecycleOnlyJob(token: JobTokenPayload): Promise<{ model?: string } | null> {
+    const job = await this.jobs.findById(token.job_id);
+    return keepsLifecycleOnly(job?.hints) ? { model: job?.harness_options?.model } : null;
   }
 
   async appendLogs(token: JobTokenPayload, attemptId: string, entries: unknown): Promise<void> {
@@ -122,14 +126,14 @@ export class RunnerAttemptsService {
       throw new BadRequestException(`entries must be an array of at most ${MAX_LOG_ENTRIES}`);
     }
     const logs = executionLogQueries(this.db);
-    const lifecycleOnly = await this.jobKeepsLifecycleOnly(token);
+    const lifecycleOnly = await this.lifecycleOnlyJob(token);
     for (const entry of entries as Array<{ type?: unknown; content?: unknown }>) {
       if (typeof entry?.type !== 'string' || !entry.type || entry.type.length > 100
         || !entry.content || typeof entry.content !== 'object' || Array.isArray(entry.content)) {
         throw new BadRequestException('each entry needs a type and a content object');
       }
       const { type, content } = lifecycleOnly
-        ? lifecycleLogEntry(entry.type, entry.content)
+        ? lifecycleLogEntry(entry.type, entry.content, lifecycleOnly)
         : { type: entry.type, content: entry.content as Record<string, unknown> };
       await logs.appendLog(attemptId, type, content);
     }
@@ -143,6 +147,9 @@ export class RunnerAttemptsService {
       await this.recordFinding(token, payload);
       return;
     }
+    const given = await this.lifecycleOnlyJob(token)
+      ? lifecycleEventPayload(payload)
+      : payload && typeof payload === 'object' ? payload as Record<string, unknown> : {};
     await eventQueries(this.db).create({
       id: generateEventId(),
       project_id: token.project_id,
@@ -153,8 +160,7 @@ export class RunnerAttemptsService {
       ref_branch: null,
       actor_type: 'system',
       actor_id: null,
-      payload_json: { ...(payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}),
-        job_id: token.job_id, attempt_id: token.attempt_id },
+      payload_json: { ...given, job_id: token.job_id, attempt_id: token.attempt_id },
       dedupe_key: `resource:${token.attempt_id}:${type}`,
     } as never);
   }
@@ -162,7 +168,8 @@ export class RunnerAttemptsService {
   /**
    * A finding for a rule the runner applies itself, with the profile the
    * worker decided (a runner has no database). Recorded under the job's
-   * project, as the job.
+   * project, as the job; for a job that keeps its lifecycle only, the rule
+   * and no detail.
    */
   private async recordFinding(token: JobTokenPayload, payload: unknown): Promise<void> {
     const { rule, detail } = (payload ?? {}) as { rule?: unknown; detail?: unknown };
@@ -170,7 +177,8 @@ export class RunnerAttemptsService {
       throw new BadRequestException(`A runner records findings only for ${RUNNER_FINDING_RULES.join(', ')}`);
     }
     const flat: Record<string, string | number | boolean | null> = {};
-    for (const [k, v] of Object.entries(detail && typeof detail === 'object' ? detail as Record<string, unknown> : {}).slice(0, 20)) {
+    const given = detail && typeof detail === 'object' && !await this.lifecycleOnlyJob(token) ? detail as Record<string, unknown> : {};
+    for (const [k, v] of Object.entries(given).slice(0, 20)) {
       if (v === null || typeof v === 'number' || typeof v === 'boolean') flat[k] = v;
       else if (typeof v === 'string') flat[k] = v.slice(0, 500);
     }
@@ -182,13 +190,15 @@ export class RunnerAttemptsService {
     });
   }
 
-  async updateRuntimeMeta(attemptId: string, meta: unknown): Promise<void> {
+  async updateRuntimeMeta(token: JobTokenPayload, attemptId: string, meta: unknown): Promise<void> {
     if (!meta || typeof meta !== 'object' || Array.isArray(meta)) throw new BadRequestException('meta must be an object');
     const extra = Object.keys(meta).filter((key) => !(RUNNER_RUNTIME_META_KEYS as readonly string[]).includes(key));
     if (extra.length > 0) {
       throw new BadRequestException(`A runner reports only ${RUNNER_RUNTIME_META_KEYS.join(', ')} (got ${extra.join(', ')})`);
     }
-    const { self_check: selfCheck, ...update } = meta as Record<string, unknown>;
+    const { self_check: selfCheck, ...update } = await this.lifecycleOnlyJob(token)
+      ? lifecycleRuntimeMeta(meta)
+      : meta as Record<string, unknown>;
     // The egress self-check is reported once, before job code runs; job code holds the same token.
     if (selfCheck !== undefined && !await this.jobs.setRuntimeMetaOnce(attemptId, 'self_check', selfCheck)) {
       throw new ConflictException('This attempt has already reported its self-check');
@@ -294,7 +304,7 @@ export class RunnerAttemptsService {
     if (!result || typeof result.success !== 'boolean' || typeof result.exit_code !== 'number') {
       throw new BadRequestException('A result needs success and exit_code');
     }
-    const recorded = await this.jobKeepsLifecycleOnly(token) ? lifecycleRunnerReport(result) : result;
+    const recorded = await this.lifecycleOnlyJob(token) ? lifecycleRunnerReport(result) : result;
     if (!await runnerResultQueries(this.db).record(attemptId, recorded as unknown as Record<string, unknown>)) {
       throw new ConflictException(`Attempt ${attemptId} already has a result`);
     }
@@ -318,7 +328,8 @@ export class RunnerAttemptsService {
    * secrets.job_org_write sends an org-scope write-back to the job's own
    * project (mayJobWriteSecret refuses org scope for a job token), so it
    * reaches only that project. A project- or user-scope credential is
-   * written in place on every profile.
+   * written in place on every profile. For a job that keeps its lifecycle
+   * only, the stored file takes the new tokens and nothing else the job sent.
    */
   async writeBackCredential(token: JobTokenPayload, key: unknown, value: unknown): Promise<void> {
     if (typeof key !== 'string' || !(RUNNER_WRITABLE_CREDENTIALS as readonly string[]).includes(key)) {
@@ -327,6 +338,7 @@ export class RunnerAttemptsService {
     if (typeof value !== 'string' || !value) throw new BadRequestException('value is required');
 
     const job = await this.jobs.findById(token.job_id);
+    const lifecycleOnly = keepsLifecycleOnly(job?.hints);
     const harness = (job as { harness?: string | null } | null)?.harness ?? 'codex';
     const stored = (await this.secrets.resolveForJob(token.project_id, token.job_id, harness))
       .find((secret) => secret.key === key && !secret.clone_only);
@@ -340,7 +352,9 @@ export class RunnerAttemptsService {
       account = await verifiedCodexAccountId(decode(value), await this.codexJwks(), Date.now(), (message) =>
         this.logger.log(`Codex write-back for job ${token.job_id}: ${message}`));
     } catch (error) {
-      this.logger.warn(`Refused Codex write-back for job ${token.job_id}: ${error instanceof Error ? error.message : String(error)}`);
+      // The reason can quote the file (its key id, its issuer).
+      const reason = lifecycleOnly ? 'its account could not be verified' : error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Refused Codex write-back for job ${token.job_id}: ${reason}`);
       throw new ConflictException('The refreshed credential does not carry a verifiable account');
     }
     if (!storedAccount || storedAccount !== account) {
@@ -353,16 +367,20 @@ export class RunnerAttemptsService {
       throw new ConflictException('The refreshed credential changes its API key');
     }
 
+    const refreshed = lifecycleOnly
+      ? Buffer.from(codexAuthWithTokensOf(decode(value), decode(stored.value))).toString('base64')
+      : value;
+
     // Rule secrets.job_org_write: an org-scope write-back only outside the
     // project's strict profile (recorded under audit); under strict the
     // refreshed credential goes to the job's own project instead.
     const caller = { user_id: token.user_id, is_job_token: true, job_id: token.job_id, attempt_id: token.attempt_id,
       project_id: token.project_id, org_id: token.org_id ?? undefined } as AuthUser;
     if (!await this.secrets.mayJobWriteSecret(caller, stored.scope_type, key)) {
-      await this.secrets.create('project', token.project_id, { key, value, type: stored.type });
+      await this.secrets.create('project', token.project_id, { key, value: refreshed, type: stored.type });
       return;
     }
-    if (!await this.secrets.updateIfExists(stored.scope_type, stored.scope_id, key, value)) {
+    if (!await this.secrets.updateIfExists(stored.scope_type, stored.scope_id, key, refreshed)) {
       throw new NotFoundException(`Secret ${key} not found`);
     }
   }

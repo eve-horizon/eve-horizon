@@ -70,7 +70,6 @@ import { materializeScopedOrgFsMount, normalizeOrgFsMountSpec } from '@eve/share
 // Shared invoke module — single source of truth for agent execution logic
 import {
   // Result extraction
-  extractResults,
   type ExtractedResult,
   // Git utilities
   runGit,
@@ -339,7 +338,7 @@ export class InvokeService implements OnModuleInit {
       parentJobId: invocation.parentJobId ?? null,
       assignee: invocation.agentId ?? null,
       errorCode: 'claude_auth_failed',
-      message,
+      message: this.lifecycleOnly.failureText(invocation.attemptId, message),
     });
 
     return message;
@@ -1263,7 +1262,7 @@ export class InvokeService implements OnModuleInit {
               source: 'unavailable',
               eventsByToolchain: toolchainEvents,
               errorCode: 'toolchain_unavailable',
-              error: errorMessage,
+              ...this.lifecycleOnly.errorField(effectiveInvocation.attemptId, errorMessage),
               toolchain: provisionError?.toolchain,
               image: provisionError?.image,
             }));
@@ -2101,7 +2100,7 @@ export class InvokeService implements OnModuleInit {
         }
 
         // Gap #5/#6: Use shared extractResults for Codex + error support
-        const extracted = extractResults(logs);
+        const extracted = this.lifecycleOnly.extractResults(invocationWithOptions.attemptId, logs);
         let errorMessage = code === 0
           ? undefined
           : (extracted.errorMessage || `Harness exited with code ${code}`);
