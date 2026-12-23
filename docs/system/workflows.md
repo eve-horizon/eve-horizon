@@ -419,6 +419,9 @@ agents:
         - notifications:send
 ```
 
+`--channel` also takes a Slack member ID (`U...` or `W...`), which sends that
+person a direct message.
+
 Eve resolves the org Slack integration server-side and posts to Slack without
 exposing the bot token in the job environment. See
 [integrations.md](./integrations.md#channel-notifications-for-non-chat-workflows).
