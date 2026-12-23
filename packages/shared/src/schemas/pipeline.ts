@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { JobGitSchema } from './git-controls.js';
 import { StoredEnvOverridesSchema } from './job.js';
 import { AccessBindingScopeSchema } from './access-scope.js';
+import { jobPermissions } from './common.js';
 import { ToolchainsSchema } from './agent-config.js';
 
 export const PipelineStepRequiresSchema = z.object({
@@ -66,7 +67,7 @@ export const PipelineStepSchema = z.object({
   resource_refs: WorkflowResourceRefsPolicySchema.optional(),
   env_overrides: StoredEnvOverridesSchema.optional(),
   scope: AccessBindingScopeSchema.optional(),
-  permissions: z.array(z.string().min(1)).optional(),
+  permissions: jobPermissions().optional(),
   toolchains: ToolchainsSchema.optional(),
 }).superRefine((value, ctx) => {
   const keys = ['action', 'script', 'agent', 'run'] as const;
@@ -124,7 +125,7 @@ export const PipelineDefinitionSchema = z.object({
   resource_refs: WorkflowResourceRefsPolicySchema.optional(),
   env_overrides: StoredEnvOverridesSchema.optional(),
   scope: AccessBindingScopeSchema.optional(),
-  permissions: z.array(z.string().min(1)).optional(),
+  permissions: jobPermissions().optional(),
   toolchains: ToolchainsSchema.optional(),
 }).passthrough();
 

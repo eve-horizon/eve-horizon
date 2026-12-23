@@ -328,6 +328,15 @@ paths, and cloud-fs listing are held to the scope; script and `run` action steps
 mint their token under the same rule as agent steps.
 `audit` records each case.
 
+A step's `permissions:` are its job token's, and nothing is added to them. A step
+that leaves them out takes the invocation's, else the workflow's (or pipeline's),
+else the default of its kind: `DEFAULT_AGENT_PERMISSIONS`,
+`DEFAULT_SCRIPT_JOB_PERMISSIONS` or, for an `action` of type `run`, the minimal
+job permissions below. An agent's `access.permissions` work differently: they are
+added to `DEFAULT_AGENT_PERMISSIONS`, and the step's list is then not used. An
+empty list is refused in all of these: it reads as none, and would have given the
+default. The least a step can list is `[jobs:read]`.
+
 Step `permissions:` for the job token may only list permissions the invoking
 actor holds. Org-management permissions (`orgs:create`, `orgs:write`,
 `orgs:admin`, `orgs:invite`, `projects:create`, `integrations:write`,
@@ -366,7 +375,8 @@ permissions).
 | Invalid `env_overrides` | Uses job `env_overrides` validation: uppercase keys, no reserved runtime env vars, only `${secret.KEY}` expressions, and 4 KB merged payload limit |
 | Invalid `scope` | Uses access binding scope validation: arrays for path prefixes, env DB identifiers, and Cloud FS mount ids |
 | Invalid `hints.log` | `hints.log takes one value, "lifecycle"; leave it out to keep full logs` |
-| `log: lifecycle` anywhere but `workflows.<name>.hints` (a step, an agent, a pipeline, `x-eve.defaults`), or spelt `Log`, `logs` or `logging` | `this has no effect here; to keep content out of the logs, set log: lifecycle in workflows.<name>.hints`. An input, argument or environment variable called `log` is not this setting and is accepted |
+| `log: lifecycle` anywhere but `workflows.<name>.hints` (a step, an agent, a pipeline, `x-eve.defaults`), or spelt `Log`, `logs` or `logging`; and in a workflow's `hints`, any other key that starts with `log`, or `lifecycle` | `this has no effect here; to keep content out of the logs, set log: lifecycle in workflows.<name>.hints`. An input, argument or environment variable called `log` is not this setting and is accepted |
+| An empty `permissions` list | `an empty list does not mean none: name what the job may do (jobs:read is the least), or leave permissions out for the default` |
 
 ## Invocation
 
@@ -486,8 +496,9 @@ when Eve knows them already:
 - A model keeps its name when the job names it (`harness_options.model`, or its
   profile's) or it is on Eve's built-in rate card. Any other is `other`, and its
   tokens have no price in the receipt.
-- Numbers and times have a bounded length, and a runner pod reports its commits
-  by full SHA, at most 100.
+- Numbers and times have a bounded length.
+- Of the job's git work, whether it pushed and how many commits it made are kept,
+  not their ids, refs or branch.
 
 **Who can set it.** Only the synced manifest. Creating a job (singly or in a
 batch) with `hints.log` is refused, a PATCH keeps the job's own value and refuses
@@ -535,36 +546,39 @@ itself raised, never from the model's words.
 
 The setting keeps content out of what Eve records about a job. It does not stop
 a job from writing content somewhere, and a model that reads other people's text
-can be talked into it. A job that has a shell, or another way to make a request,
-holds a job token, and each permission on that token opens routes that store what
-they are sent:
+can be talked into it. So, for a job that reads text you do not trust:
 
-| Permission | Given by default to | What it can store text in |
-|------------|---------------------|---------------------------|
+- **Leave the agent no shell and no web tool.** If it needs a command, allow whole,
+  exact command lines and nothing else: a prefix or a wildcard lets it add words of
+  its own. This is the rule; the next two add to it and do not replace it.
+- Give each step `permissions: [jobs:read]`, and give its agent no
+  `access.permissions`, which would bring the defaults back.
+- Limit where its pod connects with `x-eve.egress.hosts` under the `strict` profile
+  ([egress policies](egress-policies.md)). That alone is not enough. Under `strict`
+  a pod still reaches Eve's public API, the model provider, the instance's public
+  apps and DNS for any name, and a job with a shell can put words in any of them.
+
+What a job that can make a request can still put text in, inside Eve:
+
+| With | Given by default to | What it can store text in |
+|------|---------------------|---------------------------|
 | `jobs:write` | Agent, script and `run` steps | New jobs (which do not take the setting), a continued attempt's prompt, a job's title, description, labels, hints and harness options, submit summaries, release and review notes, attachments |
 | `threads:write` | Agent steps | Thread messages and events, new org threads, app conversation events |
 | `envs:write`, `envdb:write` | Script steps | Environment settings and deploy inputs, SQL and migrations |
-| `jobs:read` | All of them | Nothing in Eve. With `with_apis`, a token for the linked app's own API |
-| Any other | Steps and agents that declare it | What it is for: `orgdocs:write` and `orgfs:write` files, `events:write` events, `notifications:send` and `chat:write` messages, `workflows:write` workflow input, `secrets:write` secrets |
+| `jobs:read` | All of them | Nothing in Eve by itself. With `with_apis`, it gets a token for the linked app's own API |
+| Any other permission | Steps and agents that declare it | What it is for: `orgdocs:write` and `orgfs:write` files, `events:write` events, `notifications:send` and `chat:write` messages, `workflows:write` workflow input, `secrets:write` secrets |
+| No permission | Anyone | What the routes for signing in and asking for access take: short text that an admin, or the person signing in, gets to see. And two things the API's own log repeats: a correlation id of up to 64 characters, and the address a sign-in link goes to |
 
-The runner's routes need no permission, only the token. They store no text, but
-job code that calls them chooses what the rows and the result say: which known
-tools, models and failure codes, how many tokens, how long. Someone could encode
-a message in those numbers. A refreshed Codex credential also carries an opaque
-refresh token of the sender's choosing, into the encrypted secret store.
+The runner's routes need no permission either, only the job's token. They store no
+text, but job code that calls them chooses what the rows and the result say: which
+known tools, models and failure codes, how many tokens and commits, how long.
+Someone could encode a message in those numbers. A refreshed Codex credential also
+carries a refresh token, and can carry an access token, that Eve cannot check: up
+to 8 KB each, into the encrypted secret store.
 
-To close these, for a job that reads text you do not trust:
-
-- Give each step `permissions: [jobs:read]`. The list takes the place of the
-  defaults, unless the step's agent declares `access.permissions`: those are added
-  to the defaults, and the step's list is not used.
-- Leave the agent no shell and no web tool, or limit where its pod can connect
-  with `x-eve.egress.hosts` under the `strict` profile
-  ([egress policies](egress-policies.md)). Without either, a job can send content
-  to any address it can reach.
-
-A model with no such tool can still choose which tools it calls, in what order,
-and how long it talks, all of which the log shows.
+A model with no shell and no web tool can still choose which tools it calls, in
+what order, and how long it talks, all of which the log shows, and what it passes
+to the tools and commands it has.
 
 ## Triggers (Manifest)
 

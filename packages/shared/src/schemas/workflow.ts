@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { EnvOverridesSchema, StoredEnvOverridesSchema } from './job.js';
 import { AccessBindingScopeSchema } from './access-scope.js';
+import { jobPermissions } from './common.js';
 import { JobGitSchema } from './git-controls.js';
 import { SecretsAllowlistSchema, ToolchainsSchema } from './agent-config.js';
 import {
@@ -51,7 +52,7 @@ export const WorkflowStepSchema = z.object({
   resource_refs: WorkflowResourceRefsPolicySchema.optional(),
   env_overrides: StoredEnvOverridesSchema.optional(),
   scope: AccessBindingScopeSchema.optional(),
-  permissions: z.array(z.string().min(1)).optional(),
+  permissions: jobPermissions().optional(),
   with_apis: WorkflowWithApisSchema.optional(),
   'with-apis': WorkflowWithApisSchema.optional(),
   toolchains: ToolchainsSchema.optional(),
@@ -99,7 +100,7 @@ export const WorkflowDefinitionSchema = z.object({
   db_access: DbAccessSchema.optional(),
   env_overrides: StoredEnvOverridesSchema.optional(),
   scope: AccessBindingScopeSchema.optional(),
-  permissions: z.array(z.string().min(1)).optional(),
+  permissions: jobPermissions().optional(),
   resource_refs: WorkflowResourceRefsPolicySchema.optional(),
   git: JobGitSchema.partial().optional(),
   hints: WorkflowHintsSchema.optional(),
@@ -133,7 +134,7 @@ export const WorkflowInvokeRequestSchema = z.object({
   input: z.record(z.unknown()).optional(),  // User's workflow input payload
   env_overrides: EnvOverridesSchema.optional(),
   scope: AccessBindingScopeSchema.optional(),
-  permissions: z.array(z.string().min(1)).optional(),
+  permissions: jobPermissions().optional(),
 }).optional();
 
 export type WorkflowInvokeRequest = z.infer<typeof WorkflowInvokeRequestSchema>;
