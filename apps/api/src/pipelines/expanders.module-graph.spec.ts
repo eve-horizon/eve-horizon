@@ -74,6 +74,9 @@ describe('pipeline and workflow expanders in the real module graph', () => {
         await expect(
           service.ceilStepTokenPermissions('org_a', 'proj_a', 'user_member', ['jobs:read'], 'step'),
         ).resolves.toEqual({ permissions: ['jobs:read'], withheld: [] });
+        // An empty list would give the job its default permissions. No list does, and says so.
+        await expect(service.ceilStepTokenPermissions('org_a', 'proj_a', undefined, [], 'step')).rejects.toThrow(/^step: an empty list does not mean none/);
+        await expect(service.ceilStepTokenPermissions('org_a', 'proj_a', undefined, null, 'step')).resolves.toEqual({ permissions: null, withheld: [] });
       }
     } finally {
       await app.close();

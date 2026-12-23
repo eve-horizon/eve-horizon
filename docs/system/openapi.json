@@ -814,9 +814,26 @@
       "post": {
         "operationId": "AuthAccessRequestsController_submitRequest",
         "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccessRequestCreateRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
-            "description": ""
+            "description": "The request, or the one already pending for this key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessRequestStatusResponse"
+                }
+              }
+            }
           }
         },
         "summary": "Submit an access request (unauthenticated)",
@@ -840,7 +857,14 @@
         ],
         "responses": {
           "200": {
-            "description": ""
+            "description": "How the request stands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessRequestStatusResponse"
+                }
+              }
+            }
           }
         },
         "summary": "Poll access request status (unauthenticated)",
@@ -21550,7 +21574,8 @@
         "type": "object",
         "properties": {
           "challenge_id": {
-            "type": "string"
+            "type": "string",
+            "format": "uuid"
           },
           "signature": {
             "type": "string"
@@ -22209,6 +22234,7 @@
         "properties": {
           "email": {
             "type": "string",
+            "maxLength": 254,
             "format": "email"
           },
           "project_id": {
@@ -22216,7 +22242,9 @@
             "minLength": 1
           },
           "redirect_to": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*$"
           }
         },
         "required": [
@@ -22481,6 +22509,70 @@
         },
         "required": [
           "data"
+        ],
+        "additionalProperties": false
+      },
+      "AccessRequestCreateRequest": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "github_ssh",
+              "nostr"
+            ]
+          },
+          "public_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384
+          },
+          "email": {
+            "type": "string",
+            "maxLength": 254,
+            "format": "email",
+            "nullable": true
+          },
+          "desired_org_name": {
+            "type": "string",
+            "maxLength": 100,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*$",
+            "minLength": 1
+          },
+          "desired_org_slug": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]{1,11}$",
+            "nullable": true
+          }
+        },
+        "required": [
+          "provider",
+          "public_key",
+          "desired_org_name"
+        ],
+        "additionalProperties": false
+      },
+      "AccessRequestStatusResponse": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ]
+          },
+          "org_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status"
         ],
         "additionalProperties": false
       },
@@ -27404,6 +27496,10 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "commit_count": {
+                "type": "integer",
+                "minimum": 0
               }
             },
             "additionalProperties": false
@@ -28008,6 +28104,10 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "commit_count": {
+                      "type": "integer",
+                      "minimum": 0
                     }
                   },
                   "additionalProperties": false
@@ -28830,6 +28930,10 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "commit_count": {
+                "type": "integer",
+                "minimum": 0
               }
             },
             "additionalProperties": false
@@ -29768,6 +29872,10 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "commit_count": {
+                "type": "integer",
+                "minimum": 0
               }
             },
             "additionalProperties": false
@@ -30376,6 +30484,10 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "commit_count": {
+                    "type": "integer",
+                    "minimum": 0
                   }
                 },
                 "additionalProperties": false
@@ -31649,6 +31761,10 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "commit_count": {
+                      "type": "integer",
+                      "minimum": 0
                     }
                   },
                   "additionalProperties": false
@@ -32319,6 +32435,10 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "commit_count": {
+                    "type": "integer",
+                    "minimum": 0
                   }
                 },
                 "additionalProperties": false
@@ -32826,6 +32946,10 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "commit_count": {
+                    "type": "integer",
+                    "minimum": 0
                   }
                 },
                 "additionalProperties": false
@@ -33085,6 +33209,10 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "commit_count": {
+                      "type": "integer",
+                      "minimum": 0
                     }
                   },
                   "additionalProperties": false
@@ -33207,6 +33335,10 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "commit_count": {
+                "type": "integer",
+                "minimum": 0
               }
             },
             "additionalProperties": false
@@ -33423,6 +33555,10 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "commit_count": {
+                "type": "integer",
+                "minimum": 0
               }
             },
             "additionalProperties": false
@@ -33506,6 +33642,10 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "commit_count": {
+                      "type": "integer",
+                      "minimum": 0
                     }
                   },
                   "additionalProperties": false
@@ -37580,7 +37720,8 @@
                             "items": {
                               "type": "string",
                               "minLength": 1
-                            }
+                            },
+                            "minItems": 1
                           },
                           "toolchains": {
                             "type": "array",
@@ -37614,7 +37755,8 @@
                       "items": {
                         "type": "string",
                         "minLength": 1
-                      }
+                      },
+                      "minItems": 1
                     },
                     "toolchains": {
                       "$ref": "#/definitions/PipelineListResponse/properties/data/items/properties/definition/properties/steps/items/properties/toolchains"
@@ -37910,7 +38052,8 @@
                       "items": {
                         "type": "string",
                         "minLength": 1
-                      }
+                      },
+                      "minItems": 1
                     },
                     "toolchains": {
                       "type": "array",
@@ -37944,7 +38087,8 @@
                 "items": {
                   "type": "string",
                   "minLength": 1
-                }
+                },
+                "minItems": 1
               },
               "toolchains": {
                 "$ref": "#/definitions/PipelineResponse/properties/definition/properties/steps/items/properties/toolchains"
@@ -39168,7 +39312,8 @@
                             "items": {
                               "type": "string",
                               "minLength": 1
-                            }
+                            },
+                            "minItems": 1
                           },
                           "with_apis": {
                             "type": "array",
@@ -39249,7 +39394,8 @@
                       "items": {
                         "type": "string",
                         "minLength": 1
-                      }
+                      },
+                      "minItems": 1
                     },
                     "resource_refs": {
                       "$ref": "#/definitions/WorkflowListResponse/properties/data/items/properties/definition/properties/steps/items/properties/resource_refs"
@@ -39598,7 +39744,8 @@
                       "items": {
                         "type": "string",
                         "minLength": 1
-                      }
+                      },
+                      "minItems": 1
                     },
                     "with_apis": {
                       "type": "array",
@@ -39679,7 +39826,8 @@
                 "items": {
                   "type": "string",
                   "minLength": 1
-                }
+                },
+                "minItems": 1
               },
               "resource_refs": {
                 "$ref": "#/definitions/WorkflowResponse/properties/definition/properties/steps/items/properties/resource_refs"
@@ -40008,7 +40156,8 @@
                 "items": {
                   "type": "string",
                   "minLength": 1
-                }
+                },
+                "minItems": 1
               }
             },
             "additionalProperties": false

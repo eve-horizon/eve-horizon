@@ -84,13 +84,13 @@ describe('NIP-98 public origin', () => {
     expect(mocks.assertNotReplayed).not.toHaveBeenCalled();
   });
 
-  it('records the request under audit and accepts it', async () => {
+  it('records the host of a request under audit, not the rest of its URL, and accepts it', async () => {
     vi.stubEnv('EVE_PUBLIC_API_URL', '');
 
     await expect(verify(request(HOST))).resolves.toMatchObject({ provider: 'nostr', externalId: 'ab'.repeat(32) });
     expect(mocks.decide).toHaveBeenCalledTimes(1);
     expect(mocks.decide).toHaveBeenCalledWith(expect.anything(), 'auth.nip98_public_url', expect.objectContaining({
-      detail: { url: `https://${HOST}/auth/me` },
+      detail: { origin: `https://${HOST}` },
     }));
   });
 

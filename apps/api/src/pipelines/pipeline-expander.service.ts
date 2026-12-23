@@ -22,6 +22,7 @@ import {
   isAccountLevelPermission,
   isOrgManagementPermission,
   isValidPermission,
+  EMPTY_PERMISSIONS_REFUSAL,
   MINIMAL_JOB_TOKEN_PERMISSIONS,
   mergeEnvOverrides,
   parseStepExecution as parseSharedStepExecution,
@@ -410,9 +411,8 @@ export class PipelineExpanderService {
     context: string,
     work: WorkStartOptions = {},
   ): Promise<{ permissions: string[] | null; withheld: string[] }> {
-    if (!permissions || permissions.length === 0) {
-      return { permissions, withheld: [] };
-    }
+    if (!permissions) return { permissions, withheld: [] };
+    if (permissions.length === 0) throw new BadRequestException(`${context}: ${EMPTY_PERMISSIONS_REFUSAL}`);
     if (hasUserActor(userId)) {
       // Work started with an org-bound token never carries account-level permissions.
       const accountLevel = work.userSecretsExcluded ? permissions.filter(isAccountLevelPermission) : [];

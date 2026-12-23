@@ -18,7 +18,10 @@ const AgentAccessSchema = z.object({
   envs: z.array(z.string()).optional(),
   services: z.array(z.string()).optional(),
   api_specs: z.array(z.string()).optional(),
-  permissions: z.array(z.string()).optional(),
+  /** Added to an agent job's default permissions, so an empty list, which reads as none, is refused. */
+  permissions: z.array(z.string()).min(1,
+    'an empty list does not mean none: these are added to the default job permissions; leave it out, and list permissions on the workflow step to give its job fewer',
+  ).optional(),
   /**
    * Secrets allowlist: when set, this agent's jobs receive only these secrets
    * (from any scope). Omit it to keep receiving every secret in scope.

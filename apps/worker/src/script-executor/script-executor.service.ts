@@ -1,5 +1,6 @@
 import { reservedEnvOverridesStrict } from '../execution/reserved-env.js';
 import { watchJobCancellation, JOB_CANCELLED, type JobCancellationMonitor } from '@eve/shared';
+import { LifecycleOnlyAttempts, LOG_LIFECYCLE, isLifecycleFailureCode, keepsLifecycleOnly, lifecycleFailure } from '@eve/shared';
 import { Injectable, Inject, Logger } from '@nestjs/common';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -164,6 +165,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 @Injectable()
 export class ScriptExecutorService {
   private readonly logger = new Logger(ScriptExecutorService.name);
+  /** The attempts here whose jobs keep their lifecycle only: `logs` and `execute` filter theirs. */
+  private readonly lifecycleOnly = new LifecycleOnlyAttempts();
   private logs: ReturnType<typeof executionLogQueries>;
   private jobs: ReturnType<typeof jobQueries>;
 
@@ -171,7 +174,7 @@ export class ScriptExecutorService {
   private runner: { prepared: PreparedScriptJob; projectId: string; jobToken: string; client: RunnerApiClient; gitMeta?: ResolvedGitMetadata } | null = null;
 
   constructor(@Inject('DB') private db: Db) {
-    this.logs = executionLogQueries(this.db);
+    this.logs = this.lifecycleOnly.guard(executionLogQueries(this.db));
     this.jobs = jobQueries(this.db);
   }
 
@@ -183,7 +186,10 @@ export class ScriptExecutorService {
   ): ScriptExecutorService {
     const service = new ScriptExecutorService(null as unknown as Db);
     service.runner = { prepared: submit.script, projectId: submit.project_id, jobToken: submit.job_token, client };
-    service.logs = { appendLog: async (_attemptId: string, type: string, content: Record<string, unknown>) => sink.appendLog(type, content) } as never;
+    service.logs = service.lifecycleOnly.guard({
+      appendLog: async (_attemptId: string, type: string, content: Record<string, unknown>) => sink.appendLog(type, content),
+      listLogs: async () => [],
+    }) as never;
     service.jobs = {
       findById: async () => ({ phase: 'active' }),
       updateRuntimeMeta: async (_attemptId: string, meta: Record<string, unknown>) => { await client.updateRuntimeMeta(meta); return null; },
@@ -260,9 +266,24 @@ export class ScriptExecutorService {
    *
    * @param jobId - Job ID to execute
    * @param attemptId - Attempt ID to track execution
-   * @returns Execution result
+   * @returns Execution result; for a job that keeps its lifecycle only
+   *   (`hints.log: lifecycle`), without its output
    */
   async execute(jobId: string, attemptId: string): Promise<ScriptExecutionResult> {
+    const setting = this.runner ? this.runner.prepared : (await this.jobs.findById(jobId))?.hints;
+    if (!keepsLifecycleOnly(setting)) return this.executeAttempt(jobId, attemptId);
+    return this.lifecycleOnly.run(attemptId, () => this.executeAttempt(jobId, attemptId), (result) => ({
+      success: result.success,
+      exitCode: result.exitCode,
+      durationMs: result.durationMs,
+      ...(result.error ? { error: lifecycleFailure(result.errorCode ?? result.error, 'script_failed') } : {}),
+      ...(isLifecycleFailureCode(result.errorCode) ? { errorCode: result.errorCode } : {}),
+      ...(result.runnerReported !== undefined ? { runnerReported: result.runnerReported } : {}),
+      ...(result.runnerEventEmitted !== undefined ? { runnerEventEmitted: result.runnerEventEmitted } : {}),
+    }));
+  }
+
+  private async executeAttempt(jobId: string, attemptId: string): Promise<ScriptExecutionResult> {
     const cancellation = await watchJobCancellation(async () => (await this.jobs.findById(jobId))?.phase);
     try {
       if (cancellation.signal.aborted) return { success: false, exitCode: 130, error: JOB_CANCELLED, errorCode: 'job_cancelled', durationMs: 0 };
@@ -432,7 +453,7 @@ export class ScriptExecutorService {
           await handlePushPolicy(gitWorkspace, gitConfig, result.success);
         } catch (gitError) {
           const msg = gitError instanceof Error ? gitError.message : String(gitError);
-          this.logger.error(`[script-git-policy] ${msg}`);
+          this.logger.error(`[script-git-policy] ${this.lifecycleOnly.failureText(attemptId, msg)}`);
           result.success = false;
           result.exitCode = result.exitCode === 0 ? 1 : result.exitCode;
           result.error = result.error ? `${result.error}; ${msg}` : msg;
@@ -471,7 +492,7 @@ export class ScriptExecutorService {
       if (error instanceof ToolchainProvisionError || errorMessage.startsWith('toolchain_unavailable:')) {
         await this.updateScriptToolchainMeta(attemptId,
           { requested: error instanceof ToolchainProvisionError ? [error.toolchain] : ['browser'],
-            source: 'unavailable', error_code: 'toolchain_unavailable', error: errorMessage,
+            source: 'unavailable', error_code: 'toolchain_unavailable', ...this.lifecycleOnly.errorField(attemptId, errorMessage),
             image: error instanceof ToolchainProvisionError ? error.image : null });
         await this.appendLog(attemptId, 'error', {
           code: 'toolchain_unavailable', message: errorMessage,
@@ -594,6 +615,7 @@ export class ScriptExecutorService {
         ...(appLinkEnv ? { app_link_env: appLinkEnv } : {}),
         secrets,
         relay,
+        ...(keepsLifecycleOnly(raw.hints) ? { log: LOG_LIFECYCLE } : {}),
       },
     };
   }
@@ -689,8 +711,9 @@ export class ScriptExecutorService {
 
   private async updateAttemptGitMeta(
     attemptId: string,
-    gitMeta: ResolvedGitMetadata | undefined,
+    resolved: ResolvedGitMetadata | undefined,
   ): Promise<void> {
+    const gitMeta = this.lifecycleOnly.gitMeta(attemptId, resolved);
     if (!gitMeta) return;
     if (this.runner) {
       this.runner.gitMeta = gitMeta;

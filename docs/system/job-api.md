@@ -264,6 +264,8 @@ the API may populate `hints.budget_blocked` and `hints.budget_blocked_reason`.
 
 **Manifest defaults**: If the project has a synced manifest, `x-eve.defaults` is merged on create (env/hints/git/workspace). Explicit job fields override defaults.
 
+**`hints.log`** comes only from a workflow in the synced manifest. A create, single or batch, that names it is refused with 400; a PATCH of `hints` keeps the job's own value and refuses another. See [workflows.md](./workflows.md#private-content).
+
 ## Update Job
 
 Jobs are updated via `PATCH /jobs/{job_id}` with any subset of updatable fields.

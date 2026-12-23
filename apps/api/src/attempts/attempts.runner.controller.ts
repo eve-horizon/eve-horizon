@@ -33,8 +33,8 @@ export class AttemptsRunnerController {
     @Headers('authorization') authorization: string | undefined,
     @Body() body: { entries?: unknown },
   ): Promise<void> {
-    await this.runner.authorize(jobId, attemptId, authorization);
-    await this.runner.appendLogs(attemptId, body?.entries);
+    const token = await this.runner.authorize(jobId, attemptId, authorization);
+    await this.runner.appendLogs(token, attemptId, body?.entries);
   }
 
   @Public()
@@ -63,8 +63,8 @@ export class AttemptsRunnerController {
     @Headers('authorization') authorization: string | undefined,
     @Body() body: { meta?: unknown },
   ): Promise<void> {
-    await this.runner.authorize(jobId, attemptId, authorization);
-    await this.runner.updateRuntimeMeta(attemptId, body?.meta);
+    const token = await this.runner.authorize(jobId, attemptId, authorization);
+    await this.runner.updateRuntimeMeta(token, attemptId, body?.meta);
   }
 
   @Public()
@@ -108,8 +108,8 @@ export class AttemptsRunnerController {
     @Headers('authorization') authorization: string | undefined,
     @Body() body: RunnerResultReport,
   ): Promise<{ recorded: true }> {
-    await this.runner.authorize(jobId, attemptId, authorization);
-    await this.runner.recordResult(attemptId, body);
+    const token = await this.runner.authorize(jobId, attemptId, authorization);
+    await this.runner.recordResult(token, attemptId, body);
     return { recorded: true };
   }
 }

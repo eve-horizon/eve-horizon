@@ -1,5 +1,12 @@
 import { z, type ZodTypeAny } from 'zod';
 
+/** Why an empty permission list is refused on a step, workflow, pipeline or run. */
+export const EMPTY_PERMISSIONS_REFUSAL =
+  'an empty list does not mean none: name what the job may do (jobs:read is the least), or leave permissions out for the default';
+
+/** The permissions a manifest or a run gives a job's token. Left out, the job gets its kind's default. */
+export const jobPermissions = () => z.array(z.string().min(1)).min(1, EMPTY_PERMISSIONS_REFUSAL);
+
 export const PaginationSchema = z.object({
   limit: z.number().int().nonnegative(),
   offset: z.number().int().nonnegative(),

@@ -12,7 +12,8 @@ Define how correlation IDs, logs, and OTEL instrumentation work in Eve Horizon.
 ### Correlation IDs
 
 - Header: `x-eve-correlation-id`
-- If missing on inbound requests, a UUID is generated and echoed back in the response.
+- A caller's id is 1 to 64 letters, digits, dots, hyphens and underscores. If it is
+  missing or anything else, a UUID is generated. The id used is echoed back in the response.
 - Correlation IDs are propagated across API → Orchestrator → Worker → Runner via headers.
 
 ### Structured Logging

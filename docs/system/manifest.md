@@ -178,7 +178,9 @@ x-eve:
 
 `hints` can include budgeting and accounting fields such as `resource_class`,
 `max_cost`, and `max_tokens`. These map to job scheduling hints and per-attempt
-budget enforcement.
+budget enforcement. `hints.log: lifecycle`, for workflows that handle private
+content, belongs in a workflow's own `hints` and is refused here: see
+[workflows.md](./workflows.md#private-content).
 
 ### Secret Requirements
 

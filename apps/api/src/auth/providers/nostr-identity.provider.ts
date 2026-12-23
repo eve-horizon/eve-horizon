@@ -192,7 +192,8 @@ export class NostrIdentityProvider implements IdentityProvider {
         governing: 'instance',
         actorType: 'nostr',
         actorId: event.pubkey.toLowerCase(),
-        detail: { url },
+        // The host clients use, to set EVE_PUBLIC_API_URL from; the rest of the URL is the caller's own text.
+        detail: { origin: new URL(url).origin },
       });
       if (profile === 'strict') return null;
     }

@@ -13,16 +13,13 @@ export type CorrelationContext = {
 
 const correlationStorage = new AsyncLocalStorage<CorrelationContext>();
 
+/**
+ * The caller's correlation id, or a new one. Every log line of the request
+ * repeats it, and anyone may send the header: it must look like an id.
+ */
 export function ensureCorrelationId(value?: string | string[]): string {
-  if (Array.isArray(value)) {
-    return value[0] || randomUUID();
-  }
-
-  if (value && value.trim().length > 0) {
-    return value.trim();
-  }
-
-  return randomUUID();
+  const id = (Array.isArray(value) ? value[0] : value)?.trim() ?? '';
+  return /^[A-Za-z0-9._-]{1,64}$/.test(id) ? id : randomUUID();
 }
 
 export function runWithCorrelationContext<T>(

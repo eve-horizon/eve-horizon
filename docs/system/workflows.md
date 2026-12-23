@@ -105,7 +105,7 @@ must stay inside the repository.
 | `env_overrides` | Default environment overrides applied to every step job |
 | `toolchains` | Default toolchains for steps that do not declare their own. Agent steps use this only when neither the step nor the agent config declares toolchains |
 | `db_access` | Database access level (`read_only` / `read_write`) |
-| `hints` | Merged into the root job at invocation time (gates, timeouts, harness prefs) |
+| `hints` | Merged into the root job and its step jobs at invocation time (gates, timeouts, harness prefs). `log: lifecycle` keeps private content out of the jobs' logs and results: see [Private content](#private-content) |
 | `trigger` | Event trigger for automatic invocation |
 
 ## Multi-Step Job DAG Expansion
@@ -328,6 +328,15 @@ paths, and cloud-fs listing are held to the scope; script and `run` action steps
 mint their token under the same rule as agent steps.
 `audit` records each case.
 
+A step's `permissions:` are its job token's, and nothing is added to them. A step
+that leaves them out takes the invocation's, else the workflow's (or pipeline's),
+else the default of its kind: `DEFAULT_AGENT_PERMISSIONS`,
+`DEFAULT_SCRIPT_JOB_PERMISSIONS` or, for an `action` of type `run`, the minimal
+job permissions below. An agent's `access.permissions` work differently: they are
+added to `DEFAULT_AGENT_PERMISSIONS`, and the step's list is then not used. An
+empty list is refused in all of these: it reads as none, and would have given the
+default. The least a step can list is `[jobs:read]`.
+
 Step `permissions:` for the job token may only list permissions the invoking
 actor holds. Org-management permissions (`orgs:create`, `orgs:write`,
 `orgs:admin`, `orgs:invite`, `projects:create`, `integrations:write`,
@@ -365,6 +374,9 @@ permissions).
 | Invalid `depends_on` references | `Step '{name}' depends on unknown step '{ref}' in workflow '{workflow}'` |
 | Invalid `env_overrides` | Uses job `env_overrides` validation: uppercase keys, no reserved runtime env vars, only `${secret.KEY}` expressions, and 4 KB merged payload limit |
 | Invalid `scope` | Uses access binding scope validation: arrays for path prefixes, env DB identifiers, and Cloud FS mount ids |
+| Invalid `hints.log` | `hints.log takes one value, "lifecycle"; leave it out to keep full logs` |
+| `log: lifecycle` anywhere but `workflows.<name>.hints` (a step, an agent, a pipeline, `x-eve.defaults`), or spelt `Log`, `logs` or `logging`; and in a workflow's `hints`, any other key that starts with `log`, or `lifecycle` | `this has no effect here; to keep content out of the logs, set log: lifecycle in workflows.<name>.hints`. An input, argument or environment variable called `log` is not this setting and is accepted |
+| An empty `permissions` list | `an empty list does not mean none: name what the job may do (jobs:read is the least), or leave permissions out for the default` |
 
 ## Invocation
 
@@ -419,6 +431,9 @@ agents:
         - notifications:send
 ```
 
+`--channel` also takes a Slack member ID (`U...` or `W...`), which sends that
+person a direct message.
+
 Eve resolves the org Slack integration server-side and posts to Slack without
 exposing the bot token in the job environment. See
 [integrations.md](./integrations.md#channel-notifications-for-non-chat-workflows).
@@ -435,6 +450,135 @@ workflows:
     hints:
       gates: ["remediate:proj_abc123:staging"]
 ```
+
+### Private content
+
+A job's log normally keeps everything: each tool's input and result, the model's
+words, and the final message. For a workflow that handles private content, such
+as people's mail, set `log: lifecycle`:
+
+```yaml
+workflows:
+  sort-letters:
+    hints:
+      log: lifecycle
+    steps:
+      - name: sort
+        agent:
+          name: sorter
+```
+
+Every job of the workflow (its root, agent steps and script steps) then keeps
+what happened and drops what was said:
+
+| Kept | Dropped |
+|------|---------|
+| Start, end, exit code, durations | The prompt, the model's text and thinking |
+| Harness, model, token counts, cost, receipts | Tool inputs and results |
+| Tool names, and when each was used | The final message, and every `json-result` field but `eve.status` and what a `waiting` job wakes on |
+| `eve.status`, so the workflow finishes as usual | A script's command, stdout and stderr in its log and result |
+| A failure code with fixed words | Error text, stderr, lines the harness prints that are not events |
+
+The content is dropped in the process that runs the harness or script (the
+runner pod, or the worker or agent runtime for an inline run), before a log row,
+result or error leaves it. The API applies the same filter to everything a
+runner sends (its log, events, findings, `runtime_meta`, result and refreshed
+credential; it takes no thread messages), and the orchestrator to the result it
+receives. That covers an older runner image, and job code that calls the runner's
+routes with its own token.
+
+What is kept is a fixed list. A row type, a field or a value that is not on it is
+dropped, so a harness that changes its output loses detail. Names are kept only
+when Eve knows them already:
+
+- A tool of the harness's own keeps its name. An MCP tool is `mcp`, any other
+  name is `other`.
+- A model keeps its name when the job names it (`harness_options.model`, or its
+  profile's) or it is on Eve's built-in rate card. Any other is `other`, and its
+  tokens have no price in the receipt.
+- Numbers and times have a bounded length.
+- Of the job's git work, whether it pushed and how many commits it made are kept,
+  not their ids, refs or branch.
+
+**Who can set it.** Only the synced manifest. Creating a job (singly or in a
+batch) with `hints.log` is refused, a PATCH keeps the job's own value and refuses
+another, and workflow input has no effect on it. `eve job show <job-id> --json`
+shows `hints.log` on a job that has it. A retried run keeps the setting it was
+started with; run the workflow again after changing the manifest.
+
+**Failures** show as a code: `job_cancelled`, `budget_exceeded`,
+`toolchain_unavailable`, `missing_secret_override`, `secrets_unavailable`,
+`resource_hydration_failed`, `workspace_failed`, `hook_failed`,
+`git_policy_failed`, `self_check_failed`, `rule_refused`, `runner_unavailable`,
+`runner_lost`, `runner_timeout`, `script_timeout`, `script_failed`,
+`spawn_failed`, `auth_failed`, `quota_exceeded`, `rate_limited`,
+`provider_overloaded`, `context_too_long`, `model_unavailable`, `model_refused`,
+`turn_limit`, `network_error`, `harness_failed` or `job_failed`. The provider
+codes are read from the harness's error output, and the others from errors Eve
+itself raised, never from the model's words.
+
+**What follows from it:**
+
+- A later step does not get this workflow's earlier results in its prompt, and a
+  step condition can test only `status`. Pass data between steps through your
+  own store.
+- `eve-message` blocks and progress updates are not relayed, to the parent's
+  thread or to chat.
+- The job's workspace is always deleted when it ends, whatever
+  `EVE_CLEANUP_WORKSPACE_ON_*` says, and session files a harness keeps in the
+  checkout are removed before the commit policy runs.
+
+**What it does not cover:**
+
+- Workflow input and the step's own prompt, which are stored on the job
+  (`description`, `hints.request_json`). Pass a reference to private content, not
+  the content.
+- The names, labels and metadata of resources attached to the run.
+- Commits and pushes that the job's git controls ask for.
+- Whatever job code sends elsewhere: see the next section.
+- What the model provider keeps, and any telemetry the harness is configured to
+  send.
+- The runner pod's own disk and termination message, until the pod is deleted.
+- A release in progress. Rely on it once the API, orchestrator, worker, runner
+  image and agent runtime all run a release that has it.
+
+#### Job code that sends content itself
+
+The setting keeps content out of what Eve records about a job. It does not stop
+a job from writing content somewhere, and a model that reads other people's text
+can be talked into it. So, for a job that reads text you do not trust:
+
+- **Leave the agent no shell and no web tool.** If it needs a command, allow whole,
+  exact command lines and nothing else: a prefix or a wildcard lets it add words of
+  its own. This is the rule; the next two add to it and do not replace it.
+- Give each step `permissions: [jobs:read]`, and give its agent no
+  `access.permissions`, which would bring the defaults back.
+- Limit where its pod connects with `x-eve.egress.hosts` under the `strict` profile
+  ([egress policies](egress-policies.md)). That alone is not enough. Under `strict`
+  a pod still reaches Eve's public API, the model provider, the instance's public
+  apps and DNS for any name, and a job with a shell can put words in any of them.
+
+What a job that can make a request can still put text in, inside Eve:
+
+| With | Given by default to | What it can store text in |
+|------|---------------------|---------------------------|
+| `jobs:write` | Agent, script and `run` steps | New jobs (which do not take the setting), a continued attempt's prompt, a job's title, description, labels, hints and harness options, submit summaries, release and review notes, attachments |
+| `threads:write` | Agent steps | Thread messages and events, new org threads, app conversation events |
+| `envs:write`, `envdb:write` | Script steps | Environment settings and deploy inputs, SQL and migrations |
+| `jobs:read` | All of them | Nothing in Eve by itself. With `with_apis`, it gets a token for the linked app's own API |
+| Any other permission | Steps and agents that declare it | What it is for: `orgdocs:write` and `orgfs:write` files, `events:write` events, `notifications:send` and `chat:write` messages, `workflows:write` workflow input, `secrets:write` secrets |
+| No permission | Anyone | What the routes for signing in and asking for access take: short text that an admin, or the person signing in, gets to see. And two things the API's own log repeats: a correlation id of up to 64 characters, and the address a sign-in link goes to |
+
+The runner's routes need no permission either, only the job's token. They store no
+text, but job code that calls them chooses what the rows and the result say: which
+known tools, models and failure codes, how many tokens and commits, how long.
+Someone could encode a message in those numbers. A refreshed Codex credential also
+carries a refresh token, and can carry an access token, that Eve cannot check: up
+to 8 KB each, into the encrypted secret store.
+
+A model with no shell and no web tool can still choose which tools it calls, in
+what order, and how long it talks, all of which the log shows, and what it passes
+to the tools and commands it has.
 
 ## Triggers (Manifest)
 

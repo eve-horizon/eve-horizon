@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { createApiListResponseSchema, MemberRoleSchema, OrgProjectScopeSchema } from './common.js';
 import { ProjectAuthConfigSchema, ProjectBrandingSchema } from './manifest.js';
 import { AccessBindingScopeSchema } from './access-scope.js';
+import { OrgSlugSchema } from './org.js';
 export {
   AccessScopePrefixesSchema,
   AccessScopeEnvDbSchema,
@@ -9,6 +10,12 @@ export {
   AccessBindingScopeSchema,
   type AccessBindingScope,
 } from './access-scope.js';
+
+/**
+ * One line of text from someone who is not signed in. It ends in a log, a
+ * terminal or an email, so it is short and has no control characters.
+ */
+const publicText = (max: number) => z.string().max(max).regex(/^[^\x00-\x1f\x7f-\x9f]*$/, 'control characters are not allowed');
 
 export const AuthStatusResponseSchema = z.object({
   auth_enabled: z.boolean(),
@@ -76,7 +83,7 @@ export const AuthChallengeResponseSchema = z.object({
 export type AuthChallengeResponse = z.infer<typeof AuthChallengeResponseSchema>;
 
 export const AuthVerifyRequestSchema = z.object({
-  challenge_id: z.string(),
+  challenge_id: z.string().uuid(),
   signature: z.string(),
   ttl_days: z.coerce.number().int().min(1).max(90).optional(),
   invite_code: z.string().optional(),
@@ -309,9 +316,9 @@ export const AppInviteResponseSchema = z.object({
 export type AppInviteResponse = z.infer<typeof AppInviteResponseSchema>;
 
 export const MagicLinkRequestSchema = z.object({
-  email: z.string().email(),
+  email: z.string().max(254).email(),
   project_id: z.string().min(1),
-  redirect_to: z.string().optional(),
+  redirect_to: publicText(2048).optional(),
 });
 
 export type MagicLinkRequest = z.infer<typeof MagicLinkRequestSchema>;
@@ -367,6 +374,30 @@ export const OrgInviteListResponseSchema = createApiListResponseSchema(OrgInvite
 
 export type OrgInviteListResponse = z.infer<typeof OrgInviteListResponseSchema>;
 
+/** What someone with no account sends to ask for access. Its key is checked by the API. */
+export const AccessRequestCreateRequestSchema = z.object({
+  provider: z.enum(['github_ssh', 'nostr']),
+  public_key: z.string().min(1).max(16_384),
+  email: z.string().max(254).email().nullish(),
+  desired_org_name: publicText(100).trim().min(1),
+  desired_org_slug: OrgSlugSchema.nullish(),
+});
+
+export type AccessRequestCreateRequest = z.infer<typeof AccessRequestCreateRequestSchema>;
+
+/**
+ * What the public access request routes answer: how a request stands, and the
+ * org it was given. Never what the request says, since anyone may read it.
+ */
+export const AccessRequestStatusResponseSchema = z.object({
+  id: z.string(),
+  status: z.enum(['pending', 'approved', 'rejected']),
+  org_id: z.string().optional(),
+});
+
+export type AccessRequestStatusResponse = z.infer<typeof AccessRequestStatusResponseSchema>;
+
+/** An access request in full, for an admin. */
 export const AccessRequestResponseSchema = z.object({
   id: z.string(),
   provider: z.string(),

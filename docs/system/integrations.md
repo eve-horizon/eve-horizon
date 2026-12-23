@@ -116,7 +116,20 @@ channel name to a Slack channel ID using the bot token, and posts via
 `chat.postMessage`. If an org has multiple active Slack workspaces, pass
 `--integration-id <integration_id>` to choose one explicitly.
 
-Required Slack scopes for this path are `chat:write`, plus `channels:read` for
+`channel` takes a channel name, a channel ID (`C...`, `G...`), a direct-message
+ID (`D...`), or a member ID (`U...`, `W...`). IDs go to Slack as they are. A
+member ID sends that person a direct message from the app: Slack opens the
+conversation if there is none, and the response's `channel_id` is its `D...` ID.
+The checks are the same as for a channel: the caller needs
+`notifications:send`, a job token sends only for its own project, and the
+message goes only through that project's org's own Slack workspace.
+
+```bash
+eve notifications send --project <project_id_or_slug> --channel U0123ABCDEF --message "Your report is ready"
+```
+
+Required Slack scopes for this path are `chat:write` (enough for IDs, a direct
+message included), plus `channels:read` for
 public-channel name lookup and `groups:read` for private-channel name lookup.
 `chat:write.public` lets the app post to public channels where it has not been
 invited.

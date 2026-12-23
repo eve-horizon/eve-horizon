@@ -136,7 +136,7 @@ describe('SesFeedbackService', () => {
   it('rejects when TopicArn does not match EVE_SES_FEEDBACK_TOPIC_ARN', async () => {
     const svc = await freshService();
     const payload = signNotification({ TopicArn: 'arn:aws:sns:us-west-2:111122223333:other-topic' });
-    await expect(svc.handle(payload as never)).rejects.toThrow(/TopicArn mismatch/);
+    await expect(svc.handle(payload as never)).rejects.toThrow(/TopicArn is not the one/);
     expect(createdEvents).toHaveLength(0);
   });
 

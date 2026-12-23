@@ -1,4 +1,5 @@
-import { watchJobCancellation, bindProcessCancellation, cleanupAttemptWorkspace, JOB_CANCELLED, type JobCancellationMonitor } from '@eve/shared';
+import { watchJobCancellation, bindProcessCancellation, cleanupAttemptWorkspace, dropHarnessState, JOB_CANCELLED, type JobCancellationMonitor } from '@eve/shared';
+import { LifecycleOnlyAttempts, keepsLifecycleOnly } from '@eve/shared';
 import { Injectable, Inject, type OnModuleInit } from '@nestjs/common';
 import * as readline from 'readline';
 import { createHash } from 'crypto';
@@ -69,7 +70,6 @@ import { materializeScopedOrgFsMount, normalizeOrgFsMountSpec } from '@eve/share
 // Shared invoke module — single source of truth for agent execution logic
 import {
   // Result extraction
-  extractResults,
   type ExtractedResult,
   // Git utilities
   runGit,
@@ -226,6 +226,8 @@ type HarnessProcessSetup = {
  */
 @Injectable()
 export class InvokeService implements OnModuleInit {
+  /** The attempts here whose jobs keep their lifecycle only: `logs` and `execute` filter theirs. */
+  private readonly lifecycleOnly = new LifecycleOnlyAttempts();
   private logs: ReturnType<typeof executionLogQueries>;
   private jobs: ReturnType<typeof jobQueries>;
   private orgs: ReturnType<typeof orgQueries>;
@@ -242,7 +244,7 @@ export class InvokeService implements OnModuleInit {
   }
 
   constructor(@Inject('DB') private readonly db: Db) {
-    this.logs = executionLogQueries(db);
+    this.logs = this.lifecycleOnly.guard(executionLogQueries(db));
     this.jobs = jobQueries(db);
     this.orgs = orgQueries(db);
     this.documents = orgDocumentQueries(db);
@@ -336,7 +338,7 @@ export class InvokeService implements OnModuleInit {
       parentJobId: invocation.parentJobId ?? null,
       assignee: invocation.agentId ?? null,
       errorCode: 'claude_auth_failed',
-      message,
+      message: this.lifecycleOnly.failureText(invocation.attemptId, message),
     });
 
     return message;
@@ -977,7 +979,12 @@ export class InvokeService implements OnModuleInit {
   // Main execution entry point
   // ---------------------------------------------------------------------------
 
+  /** Runs an attempt; one whose job keeps its lifecycle only (`log: lifecycle`) logs and returns no content. */
   async execute(invocation: HarnessInvocation): Promise<HarnessResult> {
+    return this.lifecycleOnly.runHarness(invocation, () => this.executeAttempt(invocation));
+  }
+
+  private async executeAttempt(invocation: HarnessInvocation): Promise<HarnessResult> {
     const cancellation = await watchJobCancellation(async () => (await this.jobs.findById(invocation.jobId))?.phase);
     try {
       if (cancellation.signal.aborted) return { attemptId: invocation.attemptId, success: false, exitCode: 130, error: JOB_CANCELLED };
@@ -1255,7 +1262,7 @@ export class InvokeService implements OnModuleInit {
               source: 'unavailable',
               eventsByToolchain: toolchainEvents,
               errorCode: 'toolchain_unavailable',
-              error: errorMessage,
+              ...this.lifecycleOnly.errorField(effectiveInvocation.attemptId, errorMessage),
               toolchain: provisionError?.toolchain,
               image: provisionError?.image,
             }));
@@ -1876,6 +1883,7 @@ export class InvokeService implements OnModuleInit {
   /** Construct the EveMessageRelay, with chat delivery context when chat-originated. */
   private async createMessageRelay(ctx: InlineExecContext): Promise<EveMessageRelay> {
     const { invocationWithOptions } = ctx;
+    if (keepsLifecycleOnly(invocationWithOptions)) return EveMessageRelay.off(invocationWithOptions.jobId);
 
     // Construct EveMessageRelay with chat context if this is a chat-originated job
     let chatDeliveryCtx: ChatDeliveryContext | null = null;
@@ -2092,7 +2100,7 @@ export class InvokeService implements OnModuleInit {
         }
 
         // Gap #5/#6: Use shared extractResults for Codex + error support
-        const extracted = extractResults(logs);
+        const extracted = this.lifecycleOnly.extractResults(invocationWithOptions.attemptId, logs);
         let errorMessage = code === 0
           ? undefined
           : (extracted.errorMessage || `Harness exited with code ${code}`);
@@ -2159,11 +2167,12 @@ export class InvokeService implements OnModuleInit {
     // Git policies: auto-commit and push after harness execution
     if (gitWorkspace && gitConfig) {
       try {
+        if (keepsLifecycleOnly(invocationWithOptions)) await dropHarnessState(repoPath);
         await handleCommitPolicy(gitWorkspace, gitConfig, invocationWithOptions.jobId, result.success);
         await handlePushPolicy(gitWorkspace, gitConfig, result.success);
       } catch (gitError) {
         const msg = gitError instanceof Error ? gitError.message : String(gitError);
-        console.error(`[git-policy] ${msg}`);
+        console.error(`[git-policy] ${this.lifecycleOnly.failureText(invocationWithOptions.attemptId, msg)}`);
         result.success = false;
         result.error = result.error ? `${result.error}; ${msg}` : msg;
       }
@@ -2176,7 +2185,8 @@ export class InvokeService implements OnModuleInit {
             WHERE id = ${attemptId}::uuid
           `;
         };
-        await updateAttemptGitMeta(updateFn, invocationWithOptions.attemptId, gitWorkspace.getResolvedMetadata());
+        await updateAttemptGitMeta(updateFn, invocationWithOptions.attemptId,
+          this.lifecycleOnly.gitMeta(invocationWithOptions.attemptId, gitWorkspace.getResolvedMetadata()));
       }
     }
 

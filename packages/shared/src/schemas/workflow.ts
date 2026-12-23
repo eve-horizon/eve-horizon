@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { EnvOverridesSchema, StoredEnvOverridesSchema } from './job.js';
 import { AccessBindingScopeSchema } from './access-scope.js';
+import { jobPermissions } from './common.js';
 import { JobGitSchema } from './git-controls.js';
 import { SecretsAllowlistSchema, ToolchainsSchema } from './agent-config.js';
 import {
@@ -14,6 +15,21 @@ import {
 export const DbAccessSchema = z.enum(['read_only', 'read_write']).default('read_only');
 
 const WorkflowWithApisSchema = z.array(z.union([z.string().min(1), z.record(z.unknown())]));
+
+/**
+ * A workflow's hints, copied to each of its jobs. `log: lifecycle` is for jobs
+ * that handle private content: they keep their lifecycle, usage and cost, and
+ * nothing they read or write (docs/system/workflows.md, "Private content").
+ * The manifest refuses it anywhere else (./log-setting.ts).
+ */
+export const WorkflowHintsSchema = z.record(z.unknown()).superRefine((hints, ctx) => {
+  if (!Object.hasOwn(hints, 'log') || hints.log === 'lifecycle') return;
+  ctx.addIssue({
+    code: 'custom',
+    path: ['log'],
+    message: 'hints.log takes one value, "lifecycle"; leave it out to keep full logs',
+  });
+});
 
 export const WorkflowStepSchema = z.object({
   name: z.string().optional(),
@@ -36,7 +52,7 @@ export const WorkflowStepSchema = z.object({
   resource_refs: WorkflowResourceRefsPolicySchema.optional(),
   env_overrides: StoredEnvOverridesSchema.optional(),
   scope: AccessBindingScopeSchema.optional(),
-  permissions: z.array(z.string().min(1)).optional(),
+  permissions: jobPermissions().optional(),
   with_apis: WorkflowWithApisSchema.optional(),
   'with-apis': WorkflowWithApisSchema.optional(),
   toolchains: ToolchainsSchema.optional(),
@@ -84,10 +100,10 @@ export const WorkflowDefinitionSchema = z.object({
   db_access: DbAccessSchema.optional(),
   env_overrides: StoredEnvOverridesSchema.optional(),
   scope: AccessBindingScopeSchema.optional(),
-  permissions: z.array(z.string().min(1)).optional(),
+  permissions: jobPermissions().optional(),
   resource_refs: WorkflowResourceRefsPolicySchema.optional(),
   git: JobGitSchema.partial().optional(),
-  hints: z.record(z.unknown()).optional(),
+  hints: WorkflowHintsSchema.optional(),
   trigger: z.record(z.unknown()).optional(),
   with_apis: WorkflowWithApisSchema.optional(),
   'with-apis': WorkflowWithApisSchema.optional(),
@@ -118,7 +134,7 @@ export const WorkflowInvokeRequestSchema = z.object({
   input: z.record(z.unknown()).optional(),  // User's workflow input payload
   env_overrides: EnvOverridesSchema.optional(),
   scope: AccessBindingScopeSchema.optional(),
-  permissions: z.array(z.string().min(1)).optional(),
+  permissions: jobPermissions().optional(),
 }).optional();
 
 export type WorkflowInvokeRequest = z.infer<typeof WorkflowInvokeRequestSchema>;

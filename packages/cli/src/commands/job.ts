@@ -75,6 +75,7 @@ interface Job {
     ref_source?: string;
     pushed?: boolean;
     commits?: string[];
+    commit_count?: number;
   };
   created_at: string;
   updated_at: string;
@@ -1731,6 +1732,7 @@ function formatJobDetails(job: Job): void {
     if (rg.ref_source) console.log(`    Source:   ${rg.ref_source}`);
     if (rg.pushed !== undefined) console.log(`    Pushed:   ${rg.pushed}`);
     if (rg.commits?.length) console.log(`    Commits:  ${rg.commits.join(', ')}`);
+    else if (rg.commit_count !== undefined) console.log(`    Commits:  ${rg.commit_count}`);
   }
 
   console.log('');

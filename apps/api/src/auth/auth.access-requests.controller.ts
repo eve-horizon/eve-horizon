@@ -13,7 +13,7 @@ import {
   Inject,
   Logger,
 } from '@nestjs/common';
-import { ApiOperation, ApiTags, ApiOkResponse } from '@nestjs/swagger';
+import { ApiBody, ApiCreatedResponse, ApiOperation, ApiTags, ApiOkResponse } from '@nestjs/swagger';
 import {
   type Db,
   accessRequestQueries,
@@ -28,15 +28,20 @@ import {
   generateUserId,
   generateIdentityId,
   generateOrgId,
-  OrgSlugSchema,
+  isNostrPublicKey,
+  AccessRequestCreateRequestSchema,
   AccessRequestListResponseSchema,
+  AccessRequestStatusResponseSchema,
+  type AccessRequestCreateRequest,
   type AccessRequestResponse,
   type AccessRequestListResponse,
+  type AccessRequestStatusResponse,
 } from '@eve/shared';
 import { Public } from './auth.decorator.js';
 import { RequirePermission } from './permission.decorator.js';
-import { fingerprintPublicKey } from './providers/index.js';
+import { readSshPublicKey } from './providers/index.js';
 import { zodSchemaToOpenApi } from '../openapi.js';
+import { ZodValidationPipe } from '../pipes/zod-validation.pipe.js';
 import { CurrentUser } from '../common/request-decorators.js';
 import type { AuthUser } from './auth.types.js';
 
@@ -45,6 +50,12 @@ type PostgresLikeError = {
   constraint?: string;
 };
 
+/** The public answer: anyone may ask, so it repeats nothing the request says. */
+function toStatus(r: AccessRequest): AccessRequestStatusResponse {
+  return { id: r.id, status: r.status, ...(r.status === 'approved' && r.org_id ? { org_id: r.org_id } : {}) };
+}
+
+/** The request in full, for an admin. */
 function toResponse(r: AccessRequest): AccessRequestResponse {
   return {
     id: r.id,
@@ -90,70 +101,50 @@ export class AuthAccessRequestsController {
   @Public()
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Submit an access request (unauthenticated)' })
+  @ApiBody({ schema: zodSchemaToOpenApi(AccessRequestCreateRequestSchema, 'AccessRequestCreateRequest') })
+  @ApiCreatedResponse({
+    description: 'The request, or the one already pending for this key',
+    schema: zodSchemaToOpenApi(AccessRequestStatusResponseSchema, 'AccessRequestStatusResponse'),
+  })
   async submitRequest(
-    @Body() body: {
-      provider: string;
-      public_key: string;
-      email?: string;
-      desired_org_name: string;
-      desired_org_slug?: string;
-    },
-  ): Promise<AccessRequestResponse> {
-    if (!body.provider || !body.public_key || !body.desired_org_name) {
-      throw new BadRequestException('provider, public_key, and desired_org_name are required');
-    }
+    @Body(new ZodValidationPipe(AccessRequestCreateRequestSchema)) body: AccessRequestCreateRequest,
+  ): Promise<AccessRequestStatusResponse> {
+    const key = this.readPublicKey(body);
 
-    if (!['github_ssh', 'nostr'].includes(body.provider)) {
-      throw new BadRequestException('provider must be github_ssh or nostr');
-    }
-
-    // Compute fingerprint from the public key
-    let fingerprint: string;
-    if (body.provider === 'nostr') {
-      fingerprint = body.public_key.toLowerCase();
-    } else {
-      fingerprint = fingerprintPublicKey(body.public_key);
-    }
-
-    // Check for existing pending request with the same fingerprint
-    const existing = await this.accessRequests.findPendingByFingerprint(fingerprint);
+    // One pending request a key: asking again gets the same one
+    const existing = await this.accessRequests.findPendingByFingerprint(key.fingerprint);
     if (existing) {
-      // Return existing request (idempotent)
-      return toResponse(existing);
-    }
-
-    // Validate slug if provided
-    if (body.desired_org_slug) {
-      const parsed = OrgSlugSchema.safeParse(body.desired_org_slug);
-      if (!parsed.success) {
-        throw new BadRequestException(`Invalid org slug: ${parsed.error.issues.map(i => i.message).join('; ')}`);
-      }
+      return toStatus(existing);
     }
 
     const id = generateAccessRequestId();
     const request = await this.accessRequests.create({
       id,
       provider: body.provider,
-      public_key: body.public_key,
-      fingerprint,
+      public_key: key.publicKey,
+      fingerprint: key.fingerprint,
       email: body.email,
       desired_org_name: body.desired_org_name,
       desired_org_slug: body.desired_org_slug,
     });
 
-    this.logger.log(`Access request created: ${id} (${body.provider}, org=${body.desired_org_name})`);
-    return toResponse(request);
+    this.logger.log(`Access request created: ${id} (${body.provider})`);
+    return toStatus(request);
   }
 
   @Get('auth/request-access/:id')
   @Public()
   @ApiOperation({ summary: 'Poll access request status (unauthenticated)' })
-  async pollRequest(@Param('id') id: string): Promise<AccessRequestResponse> {
+  @ApiOkResponse({
+    description: 'How the request stands',
+    schema: zodSchemaToOpenApi(AccessRequestStatusResponseSchema, 'AccessRequestStatusResponse'),
+  })
+  async pollRequest(@Param('id') id: string): Promise<AccessRequestStatusResponse> {
     const request = await this.accessRequests.findById(id);
     if (!request) {
       throw new NotFoundException('Access request not found');
     }
-    return toResponse(request);
+    return toStatus(request);
   }
 
   // ============================================================
@@ -319,6 +310,18 @@ export class AuthAccessRequestsController {
   }
 
   // ---- Helpers ----
+
+  /** The key a request names, as Eve stores it, with its fingerprint. */
+  private readPublicKey(body: AccessRequestCreateRequest): { publicKey: string; fingerprint: string } {
+    const text = body.public_key.trim();
+    if (body.provider === 'nostr') {
+      if (isNostrPublicKey(text)) return { publicKey: text.toLowerCase(), fingerprint: text.toLowerCase() };
+      throw new BadRequestException('public_key must be a Nostr public key: 64 hex digits');
+    }
+    const key = readSshPublicKey(text);
+    if (!key) throw new BadRequestException('public_key must be one SSH public key, as in ~/.ssh/id_ed25519.pub');
+    return key;
+  }
 
   private deriveSlug(name: string): string {
     const slug = name

@@ -158,13 +158,15 @@ export class NotificationsService {
 
   private async resolveSlackChannelId(token: string, channel: string): Promise<string> {
     const trimmed = channel.trim();
-    if (/^[CGD][A-Z0-9]+$/.test(trimmed)) {
+    // Ids go to Slack as they are: a channel (C, G), a direct message (D), or a
+    // member (U, W), whom Slack then messages directly. Channel names are lower case.
+    if (/^[CGDUW][A-Z0-9]+$/.test(trimmed)) {
       return trimmed;
     }
 
     const wanted = trimmed.replace(/^#/, '');
     if (!wanted) {
-      throw new BadRequestException('Slack channel must be a channel ID or channel name');
+      throw new BadRequestException('Slack channel must be a channel ID, a channel name, or a member ID');
     }
 
     let cursor: string | undefined;

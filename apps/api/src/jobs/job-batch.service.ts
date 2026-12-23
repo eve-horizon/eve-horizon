@@ -6,6 +6,7 @@ import { generateBatchId, storedActor } from '@eve/shared';
 import type { WorkStartOptions } from '../auth/token-scope.js';
 import type { AuthUser } from '../auth/auth.types.js';
 import { JobFamilyService } from '../auth/job-family.service.js';
+import { LOG_HINT_REFUSAL } from './log-hint.js';
 
 /**
  * Batch job graph validation and atomic creation.
@@ -64,8 +65,11 @@ export class JobBatchService {
       seen.add(k);
     }
 
-    // 2. Verify parent references exist in nodes
+    // 2. Verify parent references exist in nodes, and that none sets hints.log
     for (const node of request.nodes) {
+      if (node.hints?.log !== undefined) {
+        errors.push({ code: 'batch_hint_refused', node_key: node.key, field: 'hints.log', message: LOG_HINT_REFUSAL });
+      }
       if (node.parent && !seen.has(node.parent)) {
         errors.push({
           code: 'batch_node_unknown',

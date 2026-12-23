@@ -203,6 +203,7 @@ export interface JobAttemptGitMeta {
   ref_source?: 'env_release' | 'manifest' | 'project_default' | 'explicit';
   pushed?: boolean;
   commits?: string[];
+  commit_count?: number;
 }
 
 export interface JobAttempt {

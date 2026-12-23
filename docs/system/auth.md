@@ -943,6 +943,14 @@ eve auth request-access --org "My Company" --nostr-pubkey <hex>
 eve auth request-access --status <request_id>
 ```
 
+`POST /auth/request-access` and `GET /auth/request-access/:id` need no sign-in,
+so both answer with the request's `id` and `status` only, and its `org_id` once
+it is approved. What the request says (the name, email and slug) is shown to
+admins and is not logged. The key must be a real one: an SSH public key on one
+line, kept without its comment, or a Nostr public key of 64 hex digits. The name
+is one line of at most 100 characters. A second request with a key that has one
+pending gets that one.
+
 ### eve admin access-requests
 
 Admins can review, approve, or reject access requests:
@@ -1669,7 +1677,7 @@ All emitted by the `MailerService` / SES feedback path. Grep these in API pod lo
 | `mailer.suppression_check_disabled` | SDK load failed or no region could be resolved. Logged once per pod. |
 | `mail.suppressed_drop` | `sendEligibleMagicLink` swallowed an `EmailSuppressedError`. Includes `kind`, `to`, `reason`, `since`. |
 | `sns.subscription_confirmed` / `sns.unsubscribe_confirmation` | SNS lifecycle. |
-| `sns.rejected` | Webhook rejected an SNS payload (bad signature, wrong topic, bad cert URL). |
+| `sns.rejected` | Webhook rejected an SNS payload (bad signature, wrong topic, bad cert URL). Includes `reason`, in fixed words: anyone can post to the route, so nothing in the payload is logged. |
 | `ses.feedback_persisted` / `ses.feedback_duplicate` / `ses.feedback_no_recipients` | Per-recipient feedback persistence outcomes. |
 
 ### Inspecting Delivery Events

@@ -61,6 +61,15 @@ export function oauthProvider(value: string): OAuthProvider {
   throw new NotFoundException(`Unknown OAuth provider: ${value}`);
 }
 
+/** The errors a provider may send a browser back with (RFC 6749, 4.1.2.1). */
+const OAUTH_ERRORS = ['invalid_request', 'unauthorized_client', 'access_denied', 'unsupported_response_type',
+  'invalid_scope', 'server_error', 'temporarily_unavailable'];
+
+/** A callback's `error` for the log: anyone can call that route, with any text. */
+export function oauthErrorForLog(error: unknown): string {
+  return OAUTH_ERRORS.find((known) => known === error) ?? 'other';
+}
+
 /** Where the provider sends the browser back to. */
 export function oauthRedirectUri(provider: OAuthProvider): string | undefined {
   const config = loadConfig();

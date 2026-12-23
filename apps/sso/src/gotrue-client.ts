@@ -31,7 +31,8 @@ export async function fetchAppContext(projectId: string | undefined): Promise<Ss
   try {
     const res = await fetch(`${EVE_API_URL}/auth/app-context?project_id=${encodeURIComponent(projectId)}`);
     if (!res.ok) {
-      console.error('[app-context] API returned', res.status, await res.text());
+      // The API's words quote the project id, which is whatever the visitor's address says.
+      console.error('[app-context] API returned', res.status);
       return null;
     }
     return await res.json() as SsoLoginContext;

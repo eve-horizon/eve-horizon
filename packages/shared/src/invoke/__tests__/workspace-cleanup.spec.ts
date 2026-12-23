@@ -3,7 +3,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { HarnessInvocation } from '../../types/harness.js';
-import { cleanupAttemptWorkspace } from '../workspace-cleanup.js';
+import { cleanupAttemptWorkspace, dropHarnessState } from '../workspace-cleanup.js';
+import { runGit } from '../git-utils.js';
 
 let root: string;
 beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'eve-workspace-cleanup-')); });
@@ -30,6 +31,35 @@ describe('executor workspace cleanup', () => {
     await cleanupAttemptWorkspace(invocation(failed), false, { ...config(), EVE_CLEANUP_WORKSPACE_ON_FAILURE: false });
     await expect(fs.access(session)).resolves.toBeUndefined();
     await expect(fs.access(failed)).resolves.toBeUndefined();
+  });
+
+  it('always cleans the workspace of a job that keeps its lifecycle only', async () => {
+    const keepAll = { ...config(), EVE_CLEANUP_WORKSPACE_ON_SUCCESS: false, EVE_CLEANUP_WORKSPACE_ON_FAILURE: false };
+    for (const succeeded of [true, false]) {
+      const workspace = path.join(root, `quiet-${succeeded}`);
+      await fs.mkdir(workspace);
+      await cleanupAttemptWorkspace({ ...invocation(workspace), log: 'lifecycle' }, succeeded, keepAll);
+      await expect(fs.access(workspace)).rejects.toThrow();
+    }
+  });
+
+  it('drops harness transcripts from the checkout and leaves tracked files', async () => {
+    const codex = path.join(root, '.agent', 'harnesses', 'codex');
+    await fs.mkdir(path.join(codex, 'sessions'), { recursive: true });
+    await fs.writeFile(path.join(codex, 'config.toml'), 'model = "x"');
+    await runGit(['init', '-q'], { cwd: root });
+    await runGit(['add', '-A'], { cwd: root });
+    await fs.writeFile(path.join(codex, 'sessions', 'rollout.jsonl'), 'transcript');
+    await fs.writeFile(path.join(root, 'report.md'), 'work product');
+    await dropHarnessState(root);
+    await expect(fs.access(path.join(codex, 'sessions'))).rejects.toThrow();
+    await expect(fs.access(path.join(codex, 'config.toml'))).resolves.toBeUndefined();
+    await expect(fs.access(path.join(root, 'report.md'))).resolves.toBeUndefined();
+  });
+
+  it('drops nothing, and does not fail, when a harness wrote nothing there', async () => {
+    await runGit(['init', '-q'], { cwd: root });
+    await expect(dropHarnessState(root)).resolves.toBeUndefined();
   });
 
   it('never deletes the root, unrelated directories, or symlink aliases to another attempt', async () => {

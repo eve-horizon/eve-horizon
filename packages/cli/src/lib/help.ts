@@ -2386,11 +2386,11 @@ Requires Docker Desktop; k3d and kubectl are auto-managed by the CLI.`,
     usage: 'eve notifications <subcommand> [options]',
     subcommands: {
       send: {
-        description: 'Send a Slack channel notification without exposing provider tokens',
+        description: 'Send a Slack channel notification or direct message without exposing provider tokens',
         usage: 'eve notifications send --project <project> --channel <channel> --message <text>',
         options: [
           '--project <id>          Project ID or slug (uses profile default)',
-          '--channel <name|id>     Slack channel name or ID',
+          '--channel <name|id>     Slack channel name or ID, or a member ID (U..., W...) for a direct message',
           '--message <text>        Message text to send',
           '--text <text>           Alias for --message',
           '--integration-id <id>   Slack integration ID when the org has multiple workspaces',

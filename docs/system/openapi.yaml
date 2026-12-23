@@ -538,9 +538,19 @@ paths:
     post:
       operationId: AuthAccessRequestsController_submitRequest
       parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccessRequestCreateRequest"
       responses:
         "201":
-          description: ""
+          description: The request, or the one already pending for this key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessRequestStatusResponse"
       summary: Submit an access request (unauthenticated)
       tags: &a7
         - auth
@@ -555,7 +565,11 @@ paths:
             type: string
       responses:
         "200":
-          description: ""
+          description: How the request stands
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessRequestStatusResponse"
       summary: Poll access request status (unauthenticated)
       tags: *a7
   /admin/access-requests:
@@ -12560,6 +12574,7 @@ components:
       properties:
         challenge_id:
           type: string
+          format: uuid
         signature:
           type: string
         ttl_days:
@@ -13035,12 +13050,15 @@ components:
       properties:
         email:
           type: string
+          maxLength: 254
           format: email
         project_id:
           type: string
           minLength: 1
         redirect_to:
           type: string
+          maxLength: 2048
+          pattern: ^[^\x00-\x1f\x7f-\x9f]*$
       required:
         - email
         - project_id
@@ -13234,6 +13252,54 @@ components:
           additionalProperties: false
       required:
         - data
+      additionalProperties: false
+    AccessRequestCreateRequest:
+      type: object
+      properties:
+        provider:
+          type: string
+          enum:
+            - github_ssh
+            - nostr
+        public_key:
+          type: string
+          minLength: 1
+          maxLength: 16384
+        email:
+          type: string
+          maxLength: 254
+          format: email
+          nullable: true
+        desired_org_name:
+          type: string
+          maxLength: 100
+          pattern: ^[^\x00-\x1f\x7f-\x9f]*$
+          minLength: 1
+        desired_org_slug:
+          type: string
+          pattern: ^[a-z][a-z0-9]{1,11}$
+          nullable: true
+      required:
+        - provider
+        - public_key
+        - desired_org_name
+      additionalProperties: false
+    AccessRequestStatusResponse:
+      type: object
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - rejected
+        org_id:
+          type: string
+      required:
+        - id
+        - status
       additionalProperties: false
     AccessRequestListResponse:
       type: object
@@ -16807,6 +16873,9 @@ components:
               type: array
               items:
                 type: string
+            commit_count:
+              type: integer
+              minimum: 0
           additionalProperties: false
         workspace:
           type: object
@@ -17247,6 +17316,9 @@ components:
                     type: array
                     items:
                       type: string
+                  commit_count:
+                    type: integer
+                    minimum: 0
                 additionalProperties: false
               workspace:
                 type: object
@@ -17834,6 +17906,9 @@ components:
               type: array
               items:
                 type: string
+            commit_count:
+              type: integer
+              minimum: 0
           additionalProperties: false
         workspace:
           type: object
@@ -18514,6 +18589,9 @@ components:
               type: array
               items:
                 type: string
+            commit_count:
+              type: integer
+              minimum: 0
           additionalProperties: false
         workspace:
           type: object
@@ -18956,6 +19034,9 @@ components:
                   type: array
                   items:
                     type: string
+                commit_count:
+                  type: integer
+                  minimum: 0
               additionalProperties: false
             workspace:
               type: object
@@ -19905,6 +19986,9 @@ components:
                     type: array
                     items:
                       type: string
+                  commit_count:
+                    type: integer
+                    minimum: 0
                 additionalProperties: false
               workspace:
                 type: object
@@ -20478,6 +20562,9 @@ components:
                   type: array
                   items:
                     type: string
+                commit_count:
+                  type: integer
+                  minimum: 0
               additionalProperties: false
             exit_code:
               type: integer
@@ -20845,6 +20932,9 @@ components:
                   type: array
                   items:
                     type: string
+                commit_count:
+                  type: integer
+                  minimum: 0
               additionalProperties: false
             workspace:
               type: object
@@ -21034,6 +21124,9 @@ components:
                     type: array
                     items:
                       type: string
+                  commit_count:
+                    type: integer
+                    minimum: 0
                 additionalProperties: false
               exit_code:
                 type: integer
@@ -21122,6 +21215,9 @@ components:
               type: array
               items:
                 type: string
+            commit_count:
+              type: integer
+              minimum: 0
           additionalProperties: false
         durationMs:
           type: integer
@@ -21280,6 +21376,9 @@ components:
               type: array
               items:
                 type: string
+            commit_count:
+              type: integer
+              minimum: 0
           additionalProperties: false
       required:
         - attempt_id
@@ -21340,6 +21439,9 @@ components:
                     type: array
                     items:
                       type: string
+                  commit_count:
+                    type: integer
+                    minimum: 0
                 additionalProperties: false
             required:
               - attempt_id
@@ -24263,6 +24365,7 @@ components:
                           items:
                             type: string
                             minLength: 1
+                          minItems: 1
                         toolchains:
                           type: array
                           items:
@@ -24289,6 +24392,7 @@ components:
                     items:
                       type: string
                       minLength: 1
+                    minItems: 1
                   toolchains:
                     $ref: "#/definitions/PipelineListResponse/properties/data/items/properties/defi\
                       nition/properties/steps/items/properties/toolchains"
@@ -24492,6 +24596,7 @@ components:
                     items:
                       type: string
                       minLength: 1
+                    minItems: 1
                   toolchains:
                     type: array
                     items:
@@ -24518,6 +24623,7 @@ components:
               items:
                 type: string
                 minLength: 1
+              minItems: 1
             toolchains:
               $ref: "#/definitions/PipelineResponse/properties/definition/properties/steps/it\
                 ems/properties/toolchains"
@@ -25425,6 +25531,7 @@ components:
                           items:
                             type: string
                             minLength: 1
+                          minItems: 1
                         with_apis:
                           type: array
                           items:
@@ -25482,6 +25589,7 @@ components:
                     items:
                       type: string
                       minLength: 1
+                    minItems: 1
                   resource_refs:
                     $ref: "#/definitions/WorkflowListResponse/properties/data/items/properties/defi\
                       nition/properties/steps/items/properties/resource_refs"
@@ -25741,6 +25849,7 @@ components:
                     items:
                       type: string
                       minLength: 1
+                    minItems: 1
                   with_apis:
                     type: array
                     items:
@@ -25798,6 +25907,7 @@ components:
               items:
                 type: string
                 minLength: 1
+              minItems: 1
             resource_refs:
               $ref: "#/definitions/WorkflowResponse/properties/definition/properties/steps/it\
                 ems/properties/resource_refs"
@@ -26039,6 +26149,7 @@ components:
               items:
                 type: string
                 minLength: 1
+              minItems: 1
           additionalProperties: false
     IntegrationListResponse:
       type: object

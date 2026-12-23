@@ -64,7 +64,7 @@ describe('worker entrypoint', () => {
 
   it('sources toolchain env.sh only in single-use runner pods, after its own commands', () => {
     const gate = entrypoint.indexOf('if [[ "${EVE_RUNNER_SELF_TERMINATE:-}" == "1" ]]; then');
-    expect(gate).toBeGreaterThan(entrypoint.indexOf('orphan-reaper start'));
+    expect(gate).toBeGreaterThan(entrypoint.indexOf('start_orphan_reaper /usr/local/bin/orphan-reaper'));
     // One sourcing site, inside source_runner_toolchains, which only the runner gate calls.
     expect(entrypoint.match(/\. "\$\{__eve_tc\}env\.sh"/g)?.length).toBe(1);
     const fn = entrypoint.indexOf('source_runner_toolchains() {');
@@ -75,7 +75,8 @@ describe('worker entrypoint', () => {
   });
 
   // docker/worker/entrypoint.test.sh sources the entrypoint's functions and
-  // runs them: nothing installed at start, and a runner that keeps its own
+  // runs them: nothing installed at start, an orphan reaper with none of the
+  // container's streams, and a runner that keeps its own
   // loader settings (library path, audit, preload, Node options and module
   // path) whatever a toolchain env.sh sets. It skips itself on bash < 4.4.
   it('passes its shell test: nothing installed at start, the runner keeps its loader settings', () => {
@@ -94,8 +95,9 @@ describe('worker entrypoint', () => {
     expect(entrypoint.indexOf('\nreport_missing_claude\n')).toBeGreaterThan(start);
   });
 
-  it('starts the orphan reaper without secrets and tells it the service PID', () => {
-    expect(entrypoint).toMatch(/env -i PATH="\$PATH" HOME="\$HOME" EVE_REAPER_SERVICE_PID="\$\$" \\\n(?:[^\n]*\\\n)*\s+\/usr\/local\/bin\/orphan-reaper start >&2/);
+  it("starts the orphan reaper without secrets or the container's streams, and tells it the service PID", () => {
+    expect(entrypoint).toMatch(/env -i PATH="\$PATH" HOME="\$HOME" EVE_REAPER_SERVICE_PID="\$\$" \\\n(?:[^\n]*\\\n)*\s+"\$1" start <\/dev\/null >\/dev\/null 2>&1\n/);
+    expect(entrypoint.match(/^\s*start_orphan_reaper \/usr\/local\/bin\/orphan-reaper$/gm)?.length).toBe(1);
   });
 });
 

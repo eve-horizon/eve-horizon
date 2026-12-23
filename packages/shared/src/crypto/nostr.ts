@@ -4,7 +4,7 @@
  * Uses @noble/secp256k1 (pure JS, no native deps) for Schnorr signature verification
  * and @noble/hashes for SHA-256 computation.
  */
-import { schnorr } from '@noble/secp256k1';
+import { Point, schnorr } from '@noble/secp256k1';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 
@@ -58,6 +58,17 @@ export function verifyNostrEvent(event: NostrEvent): boolean {
       hexToBytes(event.id),
       hexToBytes(event.pubkey),
     );
+  } catch {
+    return false;
+  }
+}
+
+/** Whether this is a public key: 64 hex digits naming a point on the curve (BIP-340). */
+export function isNostrPublicKey(publicKey: string): boolean {
+  if (!/^[0-9a-f]{64}$/i.test(publicKey)) return false;
+  try {
+    Point.fromHex(`02${publicKey}`);
+    return true;
   } catch {
     return false;
   }

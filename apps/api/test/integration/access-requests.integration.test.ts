@@ -1,3 +1,4 @@
+import { createECDH } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 const apiUrl = process.env.EVE_API_URL || 'http://localhost:4701';
@@ -6,6 +7,13 @@ const bootstrapKey = process.env.EVE_AUTH_TEST_PUBLIC_KEY;
 type AuthStatus = {
   user_id?: string;
   email?: string;
+};
+
+/** The public answer to a request, new, repeated or polled. */
+type AccessRequestStatus = {
+  id: string;
+  status: string;
+  org_id?: string;
 };
 
 type AccessRequestResponse = {
@@ -23,6 +31,13 @@ type OrgResponse = {
 
 function uid(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** A Nostr public key nobody has used: the x coordinate of a new secp256k1 key. */
+function nostrKey(): string {
+  const key = createECDH('secp256k1');
+  key.generateKeys();
+  return key.getPublicKey('hex', 'compressed').slice(2);
 }
 
 /** Generate a unique slug that survives the 12-char deriveSlug truncation. */
@@ -53,14 +68,14 @@ async function createAccessRequest(input: {
   email?: string;
   desired_org_name: string;
   desired_org_slug?: string;
-}): Promise<AccessRequestResponse> {
+}): Promise<AccessRequestStatus> {
   const response = await fetch(`${apiUrl}/auth/request-access`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
   expect(response.status).toBe(201);
-  return (await response.json()) as AccessRequestResponse;
+  return (await response.json()) as AccessRequestStatus;
 }
 
 async function approveRequest(id: string): Promise<Response> {
@@ -120,14 +135,19 @@ describe('access requests', () => {
   it('is idempotent when approve is retried', async () => {
     const request = await createAccessRequest({
       provider: 'nostr',
-      public_key: uid('nostr-pub'),
+      public_key: nostrKey(),
       desired_org_name: uid('retry-org'),
     });
+
+    expect(request).toEqual({ id: request.id, status: 'pending' });
 
     const first = await approveRequest(request.id);
     expect(first.status).toBe(200);
     const approvedFirst = (await first.json()) as AccessRequestResponse;
     expect(approvedFirst.status).toBe('approved');
+
+    const poll = await fetch(`${apiUrl}/auth/request-access/${request.id}`);
+    expect(await poll.json()).toEqual({ id: request.id, status: 'approved', org_id: approvedFirst.org_id });
 
     const second = await approveRequest(request.id);
     expect(second.status).toBe(200);
@@ -144,7 +164,7 @@ describe('access requests', () => {
     const existingOrg = await createOrg(desiredOrgName, desiredOrgSlug);
     const request = await createAccessRequest({
       provider: 'nostr',
-      public_key: uid('nostr-legacy'),
+      public_key: nostrKey(),
       desired_org_name: desiredOrgName,
       desired_org_slug: desiredOrgSlug,
     });

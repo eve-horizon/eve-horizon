@@ -58,6 +58,24 @@ describe('service-bootstrap', () => {
       expect(request.correlationId.length).toBeGreaterThan(0);
       expect(header).toHaveBeenCalledWith(CORRELATION_HEADER, request.correlationId);
     });
+
+    it('takes only what looks like an id, since every log line of the request repeats it', () => {
+      const { instance, hooks } = fakeFastify();
+      registerCorrelationIdHook(instance);
+      const idFor = (sent: string | string[]) => {
+        const request: any = { headers: { [CORRELATION_HEADER]: sent } };
+        hooks[0](request, { header: vi.fn() }, vi.fn());
+        return request.correlationId;
+      };
+
+      for (const id of ['7f0c2b1e-9d1c-4a53-8a4f-0c1f0e2d3b4a', '1-58406520-a006649127e371903a2de979', 'req_01.a', 'a'.repeat(64)]) {
+        expect(idFor(` ${id} `)).toBe(id);
+        expect(idFor([id])).toBe(id);
+      }
+      for (const text of ['the private words', 'words\nand more', 'a'.repeat(65), 'caf\u00e9', '{"a":1}', ' ']) {
+        expect(idFor(text)).toMatch(/^[0-9a-f-]{36}$/);
+      }
+    });
   });
 
   describe('registerRawBodyJsonParser', () => {

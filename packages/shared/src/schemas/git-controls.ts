@@ -111,6 +111,9 @@ export const ResolvedGitMetadataSchema = z.object({
 
   // Commit SHAs created during this attempt
   commits: z.array(z.string()).optional(),
+
+  // How many there were, in place of their SHAs, for a job that keeps its lifecycle only
+  commit_count: z.number().int().nonnegative().optional(),
 });
 
 export type ResolvedGitMetadata = z.infer<typeof ResolvedGitMetadataSchema>;

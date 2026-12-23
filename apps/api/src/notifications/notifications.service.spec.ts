@@ -99,6 +99,50 @@ describe('NotificationsService', () => {
     expect(String(mockFetch.mock.calls[0][0])).toBe('https://slack.com/api/chat.postMessage');
   });
 
+  it.each(['U0123MEMBER', 'W0123MEMBER'])('sends a direct message to the Slack member ID %s', async (memberId) => {
+    const service = new NotificationsService(buildDb() as any);
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ ok: true, channel: 'D123OPENED', ts: '1710000000.000300' }),
+    });
+
+    const result = await service.sendForProject('proj_123', {
+      provider: 'slack',
+      channel: ` ${memberId} `,
+      message: 'Done',
+    });
+
+    expect(result.channel_id).toBe('D123OPENED');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(String(url)).toBe('https://slack.com/api/chat.postMessage');
+    expect(JSON.parse(init.body)).toMatchObject({ channel: memberId, text: 'Done' });
+  });
+
+  it('holds a direct message to the same project check as a channel message', async () => {
+    const service = new NotificationsService(buildDb({
+      projects: [{ id: 'proj_other', org_id: 'org_123' }],
+    }) as any);
+
+    await expect(service.sendForProject('other-project', {
+      provider: 'slack',
+      channel: 'U0123MEMBER',
+      message: 'Done',
+    }, { callerProjectId: 'proj_123' })).rejects.toThrow(ForbiddenException);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('looks up a channel name that starts with u or w by name', async () => {
+    const service = new NotificationsService(buildDb() as any);
+    mockFetch
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, channels: [{ id: 'C_UPDATES', name: 'updates' }] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, channel: 'C_UPDATES', ts: '1710000000.000400' }) });
+
+    const result = await service.sendForProject('proj_123', { provider: 'slack', channel: 'updates', message: 'Done' });
+
+    expect(result.channel_id).toBe('C_UPDATES');
+  });
+
   it('enforces project scoping for job tokens after resolving a slug', async () => {
     const service = new NotificationsService(buildDb({
       projects: [{ id: 'proj_other', org_id: 'org_123' }],

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSign, generateKeyPairSync } from 'node:crypto';
-import { BadRequestException, ConflictException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
-import type { SecurityProfile } from '@eve/shared';
+import { BadRequestException, ConflictException, ForbiddenException, Logger, UnauthorizedException } from '@nestjs/common';
+import { RUNNER_RUNTIME_META_KEYS, type SecurityProfile } from '@eve/shared';
 import { AttemptsRunnerController } from './attempts.runner.controller';
 import { RunnerAttemptsService } from './runner-attempts.service';
 
@@ -102,7 +102,7 @@ function controller() {
     }),
   };
   const security = { decide: vi.fn(async (rule: string) => profiles[rule] ?? 'legacy') };
-  const service = new RunnerAttemptsService(auth as never, {} as never, secrets as never, security as never, async () => jwks);
+  const service = new RunnerAttemptsService(auth as never, (async () => []) as never, secrets as never, security as never, async () => jwks);
   return { controller: new AttemptsRunnerController(service), security };
 }
 
@@ -285,5 +285,149 @@ describe('runner routes: findings for rules the runner applies', () => {
     }));
     await expect(c.emitEvent('shop-1', 'att-a', 'Bearer token-a', { type: 'security.finding', payload: { rule: 'secrets.value_read', detail: {} } }))
       .rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('runner routes: a job that keeps its lifecycle only (hints.log)', () => {
+  const SECRET = 'the-private-words';
+  beforeEach(() => {
+    m.jobs['shop-1'].hints = { thread_id: 'thr_chat', log: 'lifecycle' };
+  });
+
+  it('drops the content of log rows an older runner, or job code with its token, sends', async () => {
+    const { controller: c } = controller();
+    await c.appendLogs('shop-1', 'att-a', 'Bearer token-a', { entries: [
+      { type: 'event', content: { seq: 3, kind: 'tool_use', tool: 'Read', raw: { input: SECRET } } },
+      { type: 'system_error', content: { content: SECRET } },
+      { type: 'new_kind_of_row', content: { text: SECRET } },
+    ] });
+    expect(m.logs.map(({ type, content }) => ({ type, content }))).toEqual([
+      { type: 'event', content: { kind: 'tool_use', tool: 'Read', raw: {} } },
+      { type: 'system_error', content: {} },
+      { type: 'event', content: {} },
+    ]);
+  });
+
+  it('keeps the outcome, usage, eve.status and number of commits of a result, and drops the rest', async () => {
+    const { controller: c } = controller();
+    const words = Buffer.from('the private words...').toString('hex');
+    await c.pushResult('shop-1', 'att-a', 'Bearer token-a', {
+      success: false, exit_code: 1, error: SECRET, result_text: SECRET, stdout: SECRET, stderr: SECRET, token_input: 11, token_output: 7,
+      result_json: { eve: { status: 'failed', summary: SECRET } },
+      // Forty hex digits are a commit id to look at, and can spell twenty letters.
+      git: { resolved_sha: words, pushed: true, commits: [words, words] },
+    });
+    expect(m.results.get('att-a')).toEqual({
+      success: false, exit_code: 1, error: 'job_failed: The job failed', token_input: 11, token_output: 7, result_json: { eve: { status: 'failed' } },
+      git: { pushed: true, commit_count: 2 },
+    });
+  });
+
+  it('keeps of a hydration event its counts, of a finding its rule, and of runtime_meta its flags and fixed names', async () => {
+    const { controller: c, security } = controller();
+    const failed = { resolved_count: 2, missing_optional_count: 0, failed_required_count: 1, resources: [{ uri: SECRET }], [SECRET]: SECRET };
+    await c.emitEvent('shop-1', 'att-a', 'Bearer token-a', { type: 'system.resource.hydration.failed', payload: failed });
+    expect(m.events[0].payload_json).toEqual({ resolved_count: 2, missing_optional_count: 0, failed_required_count: 1, job_id: 'shop-1', attempt_id: 'att-a' });
+
+    await c.emitEvent('shop-1', 'att-a', 'Bearer token-a', {
+      type: 'security.finding', payload: { rule: 'harness.checkout_settings', detail: { path: SECRET, [SECRET]: 1 } },
+    });
+    const [rule, recorded] = security.decide.mock.calls[0] as unknown as [string, { detail: object }];
+    expect([rule, recorded.detail]).toEqual(['harness.checkout_settings', { job_id: 'shop-1', attempt_id: 'att-a' }]);
+
+    await c.updateRuntimeMeta('shop-1', 'att-a', 'Bearer token-a', { meta: {
+      self_check: { mode: 'audit', metadata_reachable: true, note: SECRET }, resource_hydration: failed, resource_index_path: SECRET, browser: { version: SECRET },
+    } });
+    expect(m.meta.map((entry) => entry.meta)).toEqual([
+      { self_check: { mode: 'audit', metadata_reachable: true } },
+      { resource_hydration: { resolved_count: 2, missing_optional_count: 0, failed_required_count: 1 } },
+    ]);
+  });
+
+  const credentialWritten = () => {
+    const [created, updated] = [secrets.create.mock.calls, secrets.updateIfExists.mock.calls] as unknown as [unknown[][], unknown[][]];
+    const values = [...created.map((call) => (call[2] as { value: string }).value), ...updated.map((call) => call[3] as string)];
+    return values.map((value) => JSON.parse(Buffer.from(value, 'base64').toString()));
+  };
+
+  it('takes the tokens of a refreshed credential and nothing else in the file', async () => {
+    const { controller: c } = controller();
+    const file = JSON.parse(Buffer.from(codexAuth('acct_acme', { refresh: '2' }), 'base64').toString());
+    const sent = { ...file, tokens: { ...file.tokens, refresh_token: 'rt-2', note: SECRET }, last_refresh: SECRET, [SECRET]: SECRET };
+    await c.writeBackCredential('shop-1', 'att-a', 'Bearer token-a', { key: 'CODEX_AUTH_JSON_B64', value: Buffer.from(JSON.stringify(sent)).toString('base64') });
+    expect(credentialWritten()).toEqual([{ tokens: { ...file.tokens, refresh_token: 'rt-2' }, last_refresh: expect.stringMatching(/^20\d\d-/) }]);
+  });
+
+  it('logs no words of a credential it refuses', async () => {
+    const { controller: c } = controller();
+    const logged: string[] = [];
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation((message) => { logged.push(String(message)); });
+    const [header, ...rest] = idToken('acct_acme').split('.');
+    const forged = [Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(header, 'base64url').toString()), kid: SECRET })).toString('base64url'), ...rest].join('.');
+    const value = Buffer.from(JSON.stringify({ tokens: { id_token: forged } })).toString('base64');
+    await expect(c.writeBackCredential('shop-1', 'att-a', 'Bearer token-a', { key: 'CODEX_AUTH_JSON_B64', value })).rejects.toBeInstanceOf(ConflictException);
+    expect(logged).toEqual(['Refused Codex write-back for job shop-1: its account could not be verified']);
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * Job code holds the runner's token and can call every route the runner
+   * can. Every route takes these bodies from a job without the setting; from
+   * this one nothing of the text may be stored, as a value or as a key.
+   */
+  it('stores no text that job code posts to any runner route', async () => {
+    const { controller: c, security } = controller();
+    const text = { [SECRET]: SECRET, name: SECRET, nested: { [SECRET]: [SECRET] } };
+    const everyField = Object.fromEntries([
+      'seq', 'ts', 'kind', 'tool', 'hitl', 'error', 'raw', 'type', 'provider', 'model', 'source', 'status', 'usage', 'event', 'harness', 'secret_key',
+      'scope_type', 'scope_id', 'currency', 'estimated_total', 'phase', 'action', 'code', 'error_code', 'toolchain', 'image', 'stream', 'timestamp', SECRET,
+    ].map((key) => [key, SECRET]));
+    const rowTypes = [
+      'event', 'llm.call', 'status', 'warning', 'error', 'output', 'system', 'budget.summary', 'budget.exceeded', 'claude_auth_selected', 'claude_auth_failed',
+      'codex_auth_selected', 'system_error', 'spawn_error', 'parse_error', 'lifecycle_harness_start', 'lifecycle_harness_end', 'lifecycle_runner_log', SECRET,
+    ];
+    const credential = JSON.parse(Buffer.from(codexAuth('acct_acme', { refresh: '2' }), 'base64').toString());
+    const bodies: Record<string, unknown[]> = {
+      appendLogs: [{ entries: rowTypes.map((type) => ({ type, content: { ...everyField, meta: { ...everyField, ...text, ms: { [SECRET]: 1 }, pod_name: SECRET, hook_name: SECRET } } })) }],
+      emitEvent: [
+        ...['started', 'completed', 'failed'].map((stage) => ({ type: `system.resource.hydration.${stage}`, payload: { ...text, resolved_count: SECRET } })),
+        { type: 'security.finding', payload: { rule: 'harness.checkout_settings', detail: text } },
+      ],
+      updateRuntimeMeta: [
+        { meta: { self_check: text } },
+        ...RUNNER_RUNTIME_META_KEYS.filter((key) => key !== 'self_check').flatMap((key) => [text, SECRET, [SECRET]].map((value) => ({ meta: { [key]: value } }))),
+      ],
+      createThreadMessage: [{ thread_id: 'thr_coord', body: SECRET }, { thread_id: 'thr_chat', body: SECRET, chat_progress: true }],
+      writeBackCredential: [{ key: 'CODEX_AUTH_JSON_B64', value: Buffer.from(JSON.stringify({ ...credential, ...text })).toString('base64') }],
+      pushResult: [{
+        success: true, exit_code: 0, error: SECRET, error_code: SECRET, result_text: SECRET, stdout: SECRET, stderr: SECRET, ...text,
+        result_json: { ...text, eve: { status: 'success', summary: SECRET, wait: { wake_on: [SECRET] } } },
+        git: { resolved_ref: SECRET, resolved_sha: SECRET, resolved_branch: SECRET, commits: [SECRET], ...text },
+      }],
+    };
+    const routes = Object.getOwnPropertyNames(AttemptsRunnerController.prototype).filter((name) => name !== 'constructor');
+    expect(Object.keys(bodies).sort(), 'every runner route, a new one included').toEqual([...routes].sort());
+
+    for (const route of routes) {
+      for (const body of bodies[route]) {
+        const sent = (c as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>)[route]('shop-1', 'att-a', 'Bearer token-a', body);
+        if (route === 'createThreadMessage') await expect(sent).rejects.toBeInstanceOf(ForbiddenException);
+        else await sent;
+      }
+    }
+    expect([m.logs.length, m.events.length, m.results.size, credentialWritten().length]).toEqual([rowTypes.length, 3, 1, 1]);
+    expect(security.decide).toHaveBeenCalledTimes(1);
+    for (const stored of [m.logs, m.events, m.meta, m.messages, [...m.results], security.decide.mock.calls, credentialWritten()]) {
+      expect(JSON.stringify(stored)).not.toContain(SECRET);
+    }
+  });
+
+  it('posts no message, neither to the coordination thread nor to chat', async () => {
+    const { controller: c } = controller();
+    await expect(c.createThreadMessage('shop-1', 'att-a', 'Bearer token-a', { thread_id: 'thr_coord', body: SECRET }))
+      .rejects.toBeInstanceOf(ForbiddenException);
+    await expect(c.createThreadMessage('shop-1', 'att-a', 'Bearer token-a', { thread_id: 'thr_chat', body: SECRET, chat_progress: true }))
+      .rejects.toBeInstanceOf(ForbiddenException);
+    expect(m.messages).toEqual([]);
   });
 });
