@@ -20,6 +20,7 @@ import {
   MANAGED_DB_ROLE_NAME_PATTERN,
   managedDbOwnedSchemaError,
 } from '../managed-db/roles.js';
+import { MANAGED_DB_STORAGE_FORMAT_ERROR, MANAGED_DB_STORAGE_PATTERN } from '../managed-db/storage.js';
 import { IngressByteSizeSchema, IngressDurationSchema } from './ingress-units.js';
 import { EGRESS_HOSTS_MAX, egressHostProblem } from '../k8s/egress-hosts.js';
 
@@ -248,6 +249,10 @@ export const ManagedDbConfigSchema = z.object({
   class: z.string().min(1),           // e.g., 'db.p1'
   engine: z.literal('postgres').default('postgres'),
   engine_version: z.string().optional(), // e.g., '16'
+  /** How much the database may hold, e.g. '40Gi'. Without it, nothing is held to a size. */
+  storage: z.string({ invalid_type_error: MANAGED_DB_STORAGE_FORMAT_ERROR })
+    .regex(MANAGED_DB_STORAGE_PATTERN, MANAGED_DB_STORAGE_FORMAT_ERROR)
+    .optional(),
   backup: ManagedDbBackupConfigSchema.optional(),
   extensions: ManagedDbExtensionsSchema,
   roles: ManagedDbRolesSchema,
