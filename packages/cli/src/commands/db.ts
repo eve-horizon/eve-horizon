@@ -869,7 +869,8 @@ async function handleStatus(
     console.log(`  Status:      ${tenant.status}`);
     console.log(`  DB Name:     ${tenant.db_name}`);
     console.log(`  Instance:    ${tenant.instance_id}`);
-    console.log(`  Storage:     ${describeStorage(tenant)}`);
+    // An older platform does not measure.
+    if (tenant.storage_state) console.log(`  Storage:     ${describeStorage(tenant)}`);
     if (tenant.desired_class) {
       console.log(`  Scaling To:  ${tenant.desired_class}`);
     }

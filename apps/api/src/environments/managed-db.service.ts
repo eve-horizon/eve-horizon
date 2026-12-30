@@ -174,7 +174,11 @@ export class ManagedDbService {
   // -----------------------------------------------------------------------
 
   async listInstances() {
-    const instances = await this.managedDb.listInstances();
+    const [instances, loads] = await Promise.all([
+      this.managedDb.listInstances(),
+      this.managedDb.listActiveInstancesWithCounts(),
+    ]);
+    const committed = new Map(loads.map((load) => [load.id, Number(load.storage_committed_bytes)]));
     return instances.map(i => ({
       id: i.id,
       provider: i.provider,
@@ -184,6 +188,10 @@ export class ManagedDbService {
       engine_version: i.engine_version,
       instance_class: i.instance_class,
       status: i.status,
+      // What the instance's server has to give to databases (null: its operator has not
+      // said), and what they take of it already, those of its other instances included.
+      storage_gb: managedDbServerStorageGb(i.capacity_json),
+      storage_committed_bytes: committed.get(i.id) ?? null,
       created_at: i.created_at.toISOString(),
       updated_at: i.updated_at.toISOString(),
     }));
@@ -303,7 +311,7 @@ export class ManagedDbService {
       last_error_message: tenant.last_error_message,
       // The declared size, and what the database held when last measured.
       storage_gb: tenant.storage_gb ?? null,
-      storage_used_bytes: tenant.storage_used_bytes === null ? null : Number(tenant.storage_used_bytes),
+      storage_used_bytes: tenant.storage_used_bytes == null ? null : Number(tenant.storage_used_bytes),
       storage_measured_at: tenant.storage_measured_at?.toISOString() ?? null,
       storage_state: tenant.storage_state,
       declared_extensions: tenant.desired_extensions ?? [],

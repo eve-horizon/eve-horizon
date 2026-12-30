@@ -62,6 +62,8 @@ export const ManagedDbInstanceResponseSchema = z.object({
   engine_version: z.string(),
   instance_class: z.string(),
   status: ManagedDbInstanceStatusSchema,
+  storage_gb: z.number().nullable().optional(),
+  storage_committed_bytes: z.number().nullable().optional(),
   created_at: z.string(),
   updated_at: z.string(),
 });

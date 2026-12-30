@@ -64,7 +64,9 @@ describe('ManagedDbReconcilerService local seed and providers', () => {
   it('seeds one local instance per configured class, once', async () => {
     process.env.EVE_MANAGED_DB_SEED_CLASSES = 'db.p1, db.p2';
     const { service, managedDb } = createService(platformDb('160004'), {
-      listInstances: vi.fn().mockResolvedValue([{ id: 'mdbi_old', provider: 'local', instance_class: 'db.p1' }]),
+      listInstances: vi.fn().mockResolvedValue([
+        { id: 'mdbi_old', provider: 'local', provider_instance_id: 'local-system-postgres', instance_class: 'db.p1' },
+      ]),
     });
     await service.onModuleInit();
     await service.onModuleDestroy();
@@ -73,6 +75,49 @@ describe('ManagedDbReconcilerService local seed and providers', () => {
     expect(managedDb.createInstance).toHaveBeenCalledWith(expect.objectContaining({
       provider: 'local', instance_class: 'db.p2', engine_version: '16',
     }));
+  });
+
+  describe('what the server has to give (EVE_MANAGED_DB_LOCAL_STORAGE_GB)', () => {
+    const seeded = {
+      id: 'mdbi_1', provider: 'local', provider_instance_id: 'local-system-postgres', instance_class: 'db.p1',
+      capacity_json: { max_tenants: 50 },
+    };
+    const other = { ...seeded, id: 'mdbi_2', provider_instance_id: 'reporting-server' };
+
+    async function start(setting: string | undefined, instances: Array<Record<string, unknown>>) {
+      if (setting === undefined) delete process.env.EVE_MANAGED_DB_LOCAL_STORAGE_GB;
+      else process.env.EVE_MANAGED_DB_LOCAL_STORAGE_GB = setting;
+      const updateInstanceCapacity = vi.fn().mockResolvedValue(null);
+      const { service } = createService(platformDb('150008'), {
+        listInstances: vi.fn().mockResolvedValue(instances),
+        updateInstanceCapacity,
+      });
+      await service.onModuleInit();
+      await service.onModuleDestroy();
+      return updateInstanceCapacity;
+    }
+
+    it('is kept on an instance seeded long ago, and not on one registered by hand', async () => {
+      const update = await start('200', [seeded, other]);
+      expect(update.mock.calls).toEqual([['mdbi_1', { max_tenants: 50, storage_gb: 200 }]]);
+    });
+
+    it('is left alone when it is already so', async () => {
+      expect(await start('200', [{ ...seeded, capacity_json: { max_tenants: 50, storage_gb: 200 } }])).not.toHaveBeenCalled();
+      expect(await start(undefined, [seeded])).not.toHaveBeenCalled();
+    });
+
+    it('is taken off when the operator takes the setting away', async () => {
+      const update = await start(undefined, [{ ...seeded, capacity_json: { max_tenants: 50, storage_gb: 200 } }]);
+      expect(update).toHaveBeenCalledWith('mdbi_1', { max_tenants: 50 });
+    });
+
+    it.each(['lots', '0', '-5', '1.5', '200Gi'])('changes nothing when it is "%s", and says so', async (setting) => {
+      const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+      const update = await start(setting, [{ ...seeded, capacity_json: { max_tenants: 50, storage_gb: 200 } }]);
+      expect(update).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(expect.stringMatching(/not a whole number of GB above 0/));
+    });
   });
 
   it('fails provisioning on a provider it cannot provision for', async () => {

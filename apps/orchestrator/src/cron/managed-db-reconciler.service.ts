@@ -235,7 +235,11 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
         if (tenants.length === 0) continue;
         const adminSql = this.connectToInstance(instance);
         try {
-          for (const tenant of tenants) await this.holdTenantStorage(adminSql, tenant);
+          for (const { id } of tenants) {
+            // Read again just before: a deploy may have changed the size since.
+            const tenant = await this.managedDb.findTenantById(id);
+            if (tenant) await this.holdTenantStorage(adminSql, tenant);
+          }
         } finally {
           await adminSql.end();
         }
