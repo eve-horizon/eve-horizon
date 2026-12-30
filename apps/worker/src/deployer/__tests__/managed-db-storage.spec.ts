@@ -43,6 +43,8 @@ function tenant(overrides: Record<string, unknown> = {}) {
     desired_roles: [],
     storage_gb: null as number | null,
     storage_state: 'ok',
+    storage_used_bytes: null as string | null,
+    provider_tenant_id: 'local:acme-shop-test' as string | null,
     ...overrides,
   };
 }
@@ -51,6 +53,7 @@ function setUp(existing: ReturnType<typeof tenant> | null, overrides: Record<str
   let row = existing;
   const managedDb = {
     findTenantByEnv: vi.fn(async () => row),
+    listOtherTenantsHoldingNames: vi.fn(async (): Promise<unknown[]> => []),
     createTenant: vi.fn(async (input: Record<string, unknown>) => (row = tenant(input))),
     syncTenantStorage: vi.fn(async (_id: string, storageGb: number | null) => (row = { ...row!, storage_gb: storageGb })),
     syncTenantDesiredExtensions: vi.fn(async () => row),
@@ -113,6 +116,60 @@ describe('a deploy that declares a storage size', () => {
     expect(managedDb.acquireOperationLock).not.toHaveBeenCalled();
     expect(managedDb.syncTenantDesiredExtensions).not.toHaveBeenCalled();
     expect(managedDb.syncTenantDesiredRoles).not.toHaveBeenCalled();
+  });
+
+  it('goes on with the size it has when the manifest goes back to one it has outgrown, and says so', async () => {
+    const outgrown = tenant({ storage_gb: 40, storage_used_bytes: String(25 * BYTES_PER_GB), storage_state: 'full' });
+    const { managedDb, deploy } = setUp(outgrown, { syncTenantStorage: vi.fn(async () => outgrown) });
+
+    const { managedValues, warnings } = await deploy('20Gi');
+
+    expect(warnings).toEqual([expect.stringMatching(/"db" holds 25 Gi, so its size stays at 40Gi and not the 20Gi the manifest declares/)]);
+    // The app is told what it is held to, and there is nothing to wait for.
+    expect(managedValues.get('db.storage_gb')).toBe('40');
+    expect(managedDb.transitionStatus).not.toHaveBeenCalled();
+  });
+
+  it('has nothing to say when the size is as declared', async () => {
+    expect((await setUp(tenant({ storage_gb: 40 })).deploy('40Gi')).warnings).toEqual([]);
+    expect((await setUp(tenant({ storage_gb: 40 })).deploy('50Gi')).warnings).toEqual([]);
+  });
+
+  describe('when another service of the environment holds its database', () => {
+    const holder = { id: 'mdbt_9', env_id: scope.envId, service_name: 'postgres', status: 'ready', deleted_at: null };
+
+    it('refuses a renamed service before a row is made, naming the one there is', async () => {
+      const { managedDb, deploy } = setUp(null, { listOtherTenantsHoldingNames: vi.fn(async () => [holder]) });
+
+      await expect(deploy('10Gi')).rejects.toThrow(/environment has one already, as service "postgres".*Name the service "postgres"/);
+      expect(managedDb.createTenant).not.toHaveBeenCalled();
+    });
+
+    it('gives no size to the row an earlier rename left', async () => {
+      const { managedDb, deploy } = setUp(
+        tenant({ status: 'failed', provider_tenant_id: null }),
+        { listOtherTenantsHoldingNames: vi.fn(async () => [holder]) },
+      );
+
+      await expect(deploy('10Gi')).rejects.toThrow(/as service "postgres"/);
+      expect(managedDb.syncTenantStorage).not.toHaveBeenCalled();
+      expect(managedDb.acquireOperationLock).not.toHaveBeenCalled();
+    });
+
+    it('says to wait while that one is being deleted, and names no one of another environment', async () => {
+      const deleting = setUp(null, { listOtherTenantsHoldingNames: vi.fn(async () => [{ ...holder, deleted_at: new Date() }]) });
+      await expect(deleting.deploy()).rejects.toThrow(/still being deleted.*Deploy again once it is gone/);
+
+      const elsewhere = setUp(null, { listOtherTenantsHoldingNames: vi.fn(async () => [{ ...holder, env_id: 'env_other' }]) });
+      await expect(elsewhere.deploy()).rejects.toThrow(/its database's name is taken/);
+      await expect(elsewhere.deploy()).rejects.not.toThrow(/postgres/);
+    });
+
+    it('asks nothing of a database that is there', async () => {
+      const { managedDb, deploy } = setUp(tenant());
+      await deploy();
+      expect(managedDb.listOtherTenantsHoldingNames).not.toHaveBeenCalled();
+    });
   });
 
   it('leaves a size that has not changed alone, and a database that declares none', async () => {

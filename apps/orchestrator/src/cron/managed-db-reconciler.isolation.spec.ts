@@ -12,6 +12,7 @@ import { ManagedDbReconcilerService } from './managed-db-reconciler.service.js';
 
 type FakeSql = ((strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown[]>) & {
   unsafe: (text: string) => Promise<unknown[]>;
+  begin: <T>(work: (tx: FakeSql) => Promise<T>) => Promise<T>;
   end: () => Promise<void>;
   statements: string[];
 };
@@ -43,6 +44,7 @@ function createFakeSql(limits: Record<string, number> = {}, databaseLimits: Reco
     statements.push(normalizeSql(text));
     return Promise.resolve([]);
   };
+  sql.begin = (work) => work(sql);
   sql.end = vi.fn().mockResolvedValue(undefined);
   sql.statements = statements;
   return sql;

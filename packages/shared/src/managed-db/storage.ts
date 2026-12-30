@@ -38,10 +38,44 @@ export function parseManagedDbStorage(value: string | null | undefined): number 
   return Number.parseInt(value, 10);
 }
 
-/** What a server has to give, in GB; null when its operator has not said. */
+/** What a server has to give, in GB; null when its operator has not said, or not so that Eve can read it. */
 export function managedDbServerStorageGb(capacity: Record<string, unknown> | null | undefined): number | null {
   const value = capacity?.storage_gb;
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null;
+}
+
+/**
+ * What is wrong with an instance's `storage_gb`, or null. One Eve cannot read
+ * would count as no limit, which is the opposite of what an operator who
+ * wrote `"200"` or `0` meant.
+ */
+export function managedDbServerStorageProblem(capacity: Record<string, unknown> | null | undefined): string | null {
+  const value = capacity?.storage_gb;
+  if (value === undefined || value === null || managedDbServerStorageGb(capacity) !== null) return null;
+  return `capacity_json.storage_gb must be a whole number of GB above 0, e.g. 200, and is ${JSON.stringify(value)}`;
+}
+
+/**
+ * The service whose size is given in an environment's overrides (`{ services:
+ * {...} }`, or the services map itself), or null. A managed database is made
+ * from the manifest's own services, so a size there would be ignored.
+ */
+export function managedDbStorageOverride(overrides: Record<string, unknown> | null | undefined): string | null {
+  const record = (value: unknown) =>
+    (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {});
+  for (const services of [record(overrides?.services), record(overrides)]) {
+    for (const [name, service] of Object.entries(services)) {
+      const xEve = record(record(service)['x-eve'] ?? record(service).x_eve);
+      if (record(xEve.managed).storage !== undefined) return name;
+    }
+  }
+  return null;
+}
+
+/** Why a size in an environment's overrides is refused, and where it goes. */
+export function managedDbStorageOverrideError(serviceName: string): string {
+  return `storage is not read from an environment's overrides: declare it as services.${serviceName}.x-eve.managed.storage, ` +
+    'where it is the size of the database in every environment';
 }
 
 /** Bytes as a person reads them, in the unit sizes are declared in. */

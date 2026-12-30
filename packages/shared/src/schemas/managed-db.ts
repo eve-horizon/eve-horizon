@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { managedDbServerStorageProblem } from '../managed-db/storage.js';
 
 export const ManagedDbTenantStatusSchema = z.enum([
   'provisioning',
@@ -79,7 +80,10 @@ export const RegisterManagedDbInstanceRequestSchema = z.object({
   host: z.string().min(1),
   port: z.number().int().default(5432),
   instance_class: z.string().min(1),
-  capacity_json: z.record(z.unknown()).optional(),
+  capacity_json: z.record(z.unknown()).superRefine((capacity, ctx) => {
+    const problem = managedDbServerStorageProblem(capacity);
+    if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['storage_gb'], message: problem });
+  }).optional(),
 });
 
 export type RegisterManagedDbInstanceRequest = z.infer<typeof RegisterManagedDbInstanceRequestSchema>;

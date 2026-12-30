@@ -61,6 +61,58 @@ describe.skipIf(!testDbUrl)('a managed database held to its storage size (real P
     return row;
   }
 
+  /** An orchestrator that sees only this spec's rows, on a server other specs may share. */
+  function orchestrator(): ManagedDbReconcilerService {
+    const made = new ManagedDbReconcilerService(db);
+    const own = queriesOf(made);
+    own.listInstances = async () => (await managedDb.listInstances()).filter((i) => [instanceId, largerInstanceId].includes(i.id));
+    own.listTenantsNeedingReconciliation = async () =>
+      (await managedDb.listTenantsNeedingReconciliation()).filter((t) => t.id === tenantId);
+    own.findOrphanedTenants = async () => [];
+    return made;
+  }
+
+  const queriesOf = (made: ManagedDbReconcilerService) =>
+    (made as unknown as { managedDb: ReturnType<typeof managedDbQueries> }).managedDb;
+
+  /** The size changed as a deploy leaves it: not measured against yet. */
+  const sizeIs = (gb: number | null) =>
+    db`UPDATE managed_db_tenants SET storage_gb = ${gb}, storage_measured_at = NULL WHERE id = ${tenantId}`;
+
+  /** Whether the server makes the database's new sessions read-only. */
+  async function setReadOnly(): Promise<boolean> {
+    const rows = await db`
+      SELECT 1 FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase
+      WHERE d.datname = ${dbName} AND s.setrole = 0 AND 'default_transaction_read_only=on' = ANY (s.setconfig)
+    `;
+    return rows.length > 0;
+  }
+
+  /** What was told of the database since `from` events had been. */
+  const toldSince = async (from: number) => (await events()).slice(from).map((event) => event.type.split('.').at(-1));
+
+  /** The owner changes its database and does not commit; resolves, when it has, to what commits it. */
+  async function leaveOpen(change: string): Promise<() => Promise<void>> {
+    const sql = await connect('owner', 'eve-platform');
+    let commit = () => {};
+    let work: Promise<unknown> = Promise.resolve();
+    await new Promise<void>((begun) => {
+      work = sql.begin('read write', async (tx) => {
+        await tx.unsafe(`ALTER DATABASE "${dbName}" ${change}`);
+        begun();
+        await new Promise<void>((resolve) => { commit = resolve; });
+      });
+    });
+    return async () => {
+      commit();
+      await work;
+    };
+  }
+
+  /** Whether `work` is done within `ms`; it goes on either way. */
+  const doneWithin = (ms: number, work: Promise<unknown>) =>
+    Promise.race([work.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), ms))]);
+
   /** Measured now: the state in the row afterwards, once the app's client has noticed any session that was ended. */
   async function look(): Promise<string> {
     await service.holdStorage();
@@ -223,14 +275,7 @@ describe.skipIf(!testDbUrl)('a managed database held to its storage size (real P
       storage_gb: 1,
     });
 
-    service = new ManagedDbReconcilerService(db);
-    // Only this spec's rows, on a server other specs may share.
-    const own = (service as unknown as { managedDb: ReturnType<typeof managedDbQueries> }).managedDb;
-    own.listInstances = async () => (await managedDb.listInstances()).filter((i) => [instanceId, largerInstanceId].includes(i.id));
-    own.listTenantsNeedingReconciliation = async () =>
-      (await managedDb.listTenantsNeedingReconciliation()).filter((t) => t.id === tenantId);
-    own.findOrphanedTenants = async () => [];
-
+    service = orchestrator();
     await service.reconcile();
     expect((await tenant()).status).toBe('ready');
 
@@ -411,8 +456,167 @@ describe.skipIf(!testDbUrl)('a managed database held to its storage size (real P
 
     expect(await tenant()).toMatchObject({ status: 'ready', storage_gb: 2, storage_state: 'ok' });
     await writesAgain(app, 'raised');
-    await expect(managedDb.syncTenantStorage(tenantId, 1)).rejects.toThrow(/holds 1 Gi, so a size of 1Gi would stop its writes/);
+    // Back to the earlier size, which it has outgrown: it keeps the one it has.
+    expect(await managedDb.syncTenantStorage(tenantId, 1)).toMatchObject({ storage_gb: 2 });
   }, 60_000);
+
+  it('leaves nothing read-only when it is killed as it stops writes, and the size is then taken away', async () => {
+    const before = (await events()).length;
+    const killed = orchestrator();
+    queriesOf(killed).recordTenantStorage = async () => { throw new Error('killed'); };
+    await sizeIs(1);
+    await killed.holdStorage();
+    expect(await setReadOnly()).toBe(true);
+
+    await managedDb.syncTenantStorage(tenantId, null);
+    expect(await look()).toBe('ok');
+
+    expect(await setReadOnly()).toBe(false);
+    await writesAgain(app, 'after a kill');
+    expect(await toldSince(before)).toEqual([]);
+  }, 60_000);
+
+  it('goes on where it was killed as it stops writes, and tells it once', async () => {
+    const before = (await events()).length;
+    const killed = orchestrator();
+    queriesOf(killed).recordTenantStorage = async () => { throw new Error('killed'); };
+    await sizeIs(1);
+    await killed.holdStorage();
+
+    expect(await look()).toBe('full');
+    expect(await look()).toBe('full');
+    expect(await toldSince(before)).toEqual(['full']);
+
+    await sizeIs(2);
+    expect(await look()).toBe('ok');
+    await writesAgain(app, 'on again');
+    expect(await toldSince(before)).toEqual(['full', 'resumed']);
+  }, 60_000);
+
+  it('leaves nothing read-only when two orchestrators overlap as the size is taken away', async () => {
+    const before = (await events()).length;
+    const other = orchestrator();
+    const own = queriesOf(other);
+    const record = own.recordTenantStorage.bind(own);
+    let goOn = () => {};
+    const paused = new Promise<void>((reached) => {
+      own.recordTenantStorage = async (...args) => {
+        own.recordTenantStorage = record;
+        reached();
+        await new Promise<void>((resolve) => { goOn = resolve; });
+        return record(...args);
+      };
+    });
+    await sizeIs(1);
+    const looking = other.holdStorage();
+    await paused;
+
+    // It has stopped writes and not said so yet, when a deploy takes the size away and the other looks.
+    await managedDb.syncTenantStorage(tenantId, null);
+    await service.holdStorage();
+    goOn();
+    await looking;
+    await noticed();
+
+    expect(await setReadOnly()).toBe(false);
+    expect((await tenant()).storage_state).toBe('ok');
+    await writesAgain(app, 'after an overlap');
+    expect(await toldSince(before)).toEqual([]);
+  }, 60_000);
+
+  it('tells each change once when two orchestrators look at the same time', async () => {
+    const before = (await events()).length;
+    const other = orchestrator();
+    for (const [gb, state] of [[1, 'full'], [2, 'ok'], [1, 'full'], [2, 'ok'], [1, 'full'], [2, 'ok']] as const) {
+      await sizeIs(gb);
+      await Promise.all([service.holdStorage(), other.holdStorage()]);
+      expect((await tenant()).storage_state).toBe(state);
+      expect(await setReadOnly()).toBe(state === 'full');
+    }
+    expect(await toldSince(before)).toEqual(['full', 'resumed', 'full', 'resumed', 'full', 'resumed']);
+    await noticed();
+    await writesAgain(app, 'after both');
+  }, 60_000);
+
+  it("waits no more than a moment for a change to the database's settings that is left open", async () => {
+    const before = (await events()).length;
+    let commit = await leaveOpen("SET statement_timeout = '10min'");
+    try {
+      await sizeIs(1);
+      expect(await doneWithin(6_000, service.holdStorage())).toBe(true);
+      expect(await setReadOnly()).toBe(false);
+      expect(await toldSince(before)).toEqual([]);
+      await commit();
+      expect(await look()).toBe('full');
+      expect(await toldSince(before)).toEqual(['full']);
+
+      // Raised, with the like left open again: the deploy goes on, and writes come back at a later look.
+      commit = await leaveOpen("SET statement_timeout = '20min'");
+      await sizeIs(2);
+      await db`UPDATE managed_db_tenants SET status = 'modifying' WHERE id = ${tenantId}`;
+      expect(await doneWithin(8_000, service.reconcile())).toBe(true);
+      expect((await tenant()).status).toBe('ready');
+    } finally {
+      await commit();
+    }
+    expect(await look()).toBe('ok');
+    await writesAgain(app, 'let back');
+    expect(await toldSince(before)).toEqual(['full', 'resumed']);
+  }, 60_000);
+
+  it('is not a member of a declared role once it has ended its sessions', async () => {
+    const other = await connect('app');
+    const [{ pid }] = await other<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+    await sizeIs(1);
+    expect(await look()).toBe('full');
+
+    expect(await db`SELECT 1 FROM pg_stat_activity WHERE pid = ${pid}`).toHaveLength(0);
+    expect(await db`
+      SELECT 1 FROM pg_roles r WHERE r.rolname = ${`${owner}-app`} AND pg_has_role(${platform}::name, r.oid, 'USAGE')
+    `).toHaveLength(0);
+  }, 60_000);
+
+  it("does not go on ending new sessions when the server's clock has gone back", async () => {
+    await sizeIs(1);
+    expect(await look()).toBe('full');
+    await db`UPDATE managed_db_tenants SET storage_writes_changed_at = clock_timestamp() + interval '1 hour' WHERE id = ${tenantId}`;
+    await service.holdStorage();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    const later = await connect('app');
+    const [{ pid }] = await later<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+    await service.holdStorage();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await db`SELECT 1 FROM pg_stat_activity WHERE pid = ${pid}`).toHaveLength(1);
+
+    await sizeIs(2);
+    expect(await look()).toBe('ok');
+    await writesAgain(app, 'on time');
+  }, 60_000);
+
+  it('leaves an instance that is away until the next beat, and measures the others', async () => {
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const beat = orchestrator();
+    const own = queriesOf(beat);
+    const away = { ...(await managedDb.findInstanceById(instanceId))!, id: 'mdbi_away', port: 1 };
+    const here = own.listInstances;
+    own.listInstances = async () => [away, ...(await here())];
+    const mine = own.listTenantsByInstance;
+    const row = await tenant();
+    own.listTenantsByInstance = async (id) =>
+      (id === away.id ? ['a', 'b', 'c'].map((name) => ({ ...row, id: `mdbt_${name}` })) : mine(id));
+    const find = own.findTenantById;
+    own.findTenantById = async (id) => (['mdbt_a', 'mdbt_b', 'mdbt_c'].includes(id) ? { ...row, id } : find(id));
+    const measured = (await tenant()).storage_measured_at!;
+    try {
+      await beat.holdStorage();
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith(expect.stringMatching(/mdbi_away.*until the next beat/));
+    } finally {
+      error.mockRestore();
+    }
+    expect((await tenant()).storage_measured_at!.getTime()).toBeGreaterThan(measured.getTime());
+  });
 
   it('lifts what it set when the size is taken away on a full database', async () => {
     await db`UPDATE managed_db_tenants SET storage_gb = 1, storage_measured_at = NULL WHERE id = ${tenantId}`;
@@ -446,6 +650,20 @@ describe.skipIf(!testDbUrl)('a managed database held to its storage size (real P
     `;
     expect(limits).toEqual({ database: 105, owner: 100, app: 7 });
   });
+
+  it('stays at its class, in use, when a change to the database is left open', async () => {
+    await db`UPDATE managed_db_tenants SET status = 'modifying', desired_class = 'db.p1' WHERE id = ${tenantId}`;
+    const commit = await leaveOpen('CONNECTION LIMIT 50');
+    try {
+      expect(await doneWithin(8_000, service.reconcile())).toBe(true);
+    } finally {
+      await commit();
+    }
+    expect(await tenant()).toMatchObject({
+      status: 'ready', class: 'db.p2', desired_class: null, last_error_code: 'lock_timeout',
+      last_error_message: expect.stringMatching(/Not scaled, still db.p2/),
+    });
+  }, 60_000);
 
   it('stays at its class, in use, when no instance offers the one asked for', async () => {
     await db`UPDATE managed_db_tenants SET status = 'modifying', desired_class = 'db.p3' WHERE id = ${tenantId}`;

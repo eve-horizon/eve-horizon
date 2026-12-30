@@ -6,6 +6,7 @@ import {
   type ManagedDbStorageState,
 } from '@eve/shared';
 import type { Db } from '../client.js';
+import { eventQueries } from './events.js';
 
 // ---------------------------------------------------------------------------
 // Instance types
@@ -184,6 +185,21 @@ function committedStorage(
      WHERE si.host = ${server.host} AND si.port = ${server.port}
        AND st.status <> 'deleted'
        AND st.id IS DISTINCT FROM ${exceptTenantId}::text)::text
+  `;
+}
+
+/** Whether a tenant's row still says of its storage what `tenant` does: the size, the state and when it changed. */
+function storageAsRead(
+  db: Db,
+  tenant: Pick<ManagedDbTenant, 'id' | 'storage_gb' | 'storage_state' | 'storage_writes_changed_at'>,
+) {
+  // In milliseconds, which is all a Date keeps of a time.
+  return db`
+    id = ${tenant.id}
+    AND deleted_at IS NULL
+    AND storage_gb IS NOT DISTINCT FROM ${tenant.storage_gb}::int
+    AND storage_state = ${tenant.storage_state}
+    AND date_trunc('milliseconds', storage_writes_changed_at) IS NOT DISTINCT FROM ${tenant.storage_writes_changed_at}::timestamptz
   `;
 }
 
@@ -647,6 +663,12 @@ export function managedDbQueries(db: Db) {
         UPDATE managed_db_tenants
         SET status = 'deleted',
             operation_token = NULL,
+            -- Its row may be used again, also by a release that knows no sizes.
+            storage_gb = NULL,
+            storage_used_bytes = NULL,
+            storage_measured_at = NULL,
+            storage_state = 'ok',
+            storage_writes_changed_at = NULL,
             updated_at = NOW()
         WHERE id = ${tenantId} AND deleted_at IS NOT NULL
         RETURNING id
@@ -800,30 +822,44 @@ export function managedDbQueries(db: Db) {
     },
 
     /**
-     * Keep the size the manifest declares; null takes it off. A new size must
-     * be more than the database holds (it would stop writes at once) and fit
-     * on its server, or this throws ManagedDbStorageError and changes
-     * nothing. The size it already has is never refused, whatever became of
-     * the server since. storage_measured_at is cleared, so the next
-     * measurement judges the database afresh.
+     * Keep the size the manifest declares; null takes it off. The tenant as
+     * it then stands is returned, and its size is not always the one asked
+     * for: a smaller one the database has outgrown is left for a later
+     * deploy, so that an app can go back to an earlier release. A first size,
+     * or a larger one, must be more than the database holds (it would stop
+     * writes at once) and fit on its server, or this throws
+     * ManagedDbStorageError and changes nothing. The size it already has is
+     * never refused, whatever became of the server since.
+     * storage_measured_at is cleared, so the next measurement judges the
+     * database afresh.
      */
     async syncTenantStorage(tenantId: string, storageGb: number | null): Promise<ManagedDbTenant | null> {
       return db.begin(async (rawTx) => {
         const tx = rawTx as unknown as Db;
         const [tenant] = await tx<ManagedDbTenant[]>`
-          SELECT * FROM managed_db_tenants WHERE id = ${tenantId}
+          SELECT * FROM managed_db_tenants WHERE id = ${tenantId} FOR UPDATE
         `;
         if (!tenant || tenant.storage_gb === storageGb) return tenant ?? null;
         if (storageGb !== null) {
-          const used = Number(tenant.storage_used_bytes ?? 0);
-          if (used >= storageGb * BYTES_PER_GB) {
+          const used = tenant.storage_used_bytes === null ? null : Number(tenant.storage_used_bytes);
+          const unmeasured = used === null && tenant.provider_tenant_id !== null;
+          const outgrown = used !== null && used >= storageGb * BYTES_PER_GB;
+          const smaller = tenant.storage_gb !== null && storageGb < tenant.storage_gb;
+          if (smaller && (unmeasured || outgrown)) return tenant;
+          if (unmeasured && tenant.storage_gb === null) {
+            throw new ManagedDbStorageError(
+              `Managed DB for service "${tenant.service_name}" has not been measured yet, so Eve cannot tell whether ` +
+              `it fits in ${storageGb}Gi. Nothing was changed. Deploy again in a minute.`,
+            );
+          }
+          if (outgrown) {
             throw new ManagedDbStorageError(
               `Managed DB for service "${tenant.service_name}" holds ${formatManagedDbStorage(used)}, so a size of ` +
               `${storageGb}Gi would stop its writes at once. Nothing was changed. Declare more than it holds ` +
               '(x-eve.managed.storage), or clear space first.',
             );
           }
-          if (tenant.storage_gb === null || storageGb > tenant.storage_gb) {
+          if (!smaller) {
             await assertStorageFits(tx, {
               instanceId: tenant.instance_id,
               tenantId,
@@ -845,26 +881,49 @@ export function managedDbQueries(db: Db) {
     },
 
     /**
-     * What the reconciler measured. `updated_at` is left alone: it is the age
-     * of an operation's lock. Null when the tenant is gone, or when another
-     * look has moved its state meanwhile (that one reports it).
+     * Say in the row that the database is full, before its writes are
+     * stopped on its server: whatever becomes of the look that stops them,
+     * the row then says there is something of Eve's to lift. `full` without
+     * storage_writes_changed_at is just this, and not yet told to anyone.
+     * Null when the row has moved since it was read.
      */
-    async recordTenantStorage(
-      tenant: Pick<ManagedDbTenant, 'id' | 'storage_gb' | 'storage_state'>,
-      reading: { usedBytes: number; state: ManagedDbStorageState; writesChangedAt: Date | null },
-    ): Promise<ManagedDbTenant | null> {
+    async claimTenantStorageFull(tenant: ManagedDbTenant, usedBytes: number): Promise<ManagedDbTenant | null> {
       const [row] = await db<ManagedDbTenant[]>`
         UPDATE managed_db_tenants
-        SET storage_used_bytes = ${reading.usedBytes},
-            storage_measured_at = CASE WHEN storage_gb IS NOT DISTINCT FROM ${tenant.storage_gb}::int THEN NOW() END,
-            storage_state = ${reading.state},
-            storage_writes_changed_at = ${reading.writesChangedAt}
-        WHERE id = ${tenant.id}
-          AND deleted_at IS NULL
-          AND storage_state = ${tenant.storage_state}
+        SET storage_state = 'full',
+            storage_used_bytes = ${usedBytes},
+            storage_writes_changed_at = NULL
+        WHERE ${storageAsRead(db, tenant)}
         RETURNING *
       `;
       return row ?? null;
+    },
+
+    /**
+     * What the reconciler measured and did, and in the same transaction the
+     * event that tells of it, so each change is told once. `updated_at` is
+     * left alone: it is the age of an operation's lock. Null, and nothing
+     * told, when the row has moved since it was read or the tenant is gone.
+     */
+    async recordTenantStorage(
+      tenant: ManagedDbTenant,
+      reading: { usedBytes: number; state: ManagedDbStorageState; writesChangedAt: Date | null },
+      event: Parameters<ReturnType<typeof eventQueries>['create']>[0] | null = null,
+    ): Promise<ManagedDbTenant | null> {
+      return db.begin(async (rawTx) => {
+        const tx = rawTx as unknown as Db;
+        const [row] = await tx<ManagedDbTenant[]>`
+          UPDATE managed_db_tenants
+          SET storage_used_bytes = ${reading.usedBytes},
+              storage_measured_at = NOW(),
+              storage_state = ${reading.state},
+              storage_writes_changed_at = ${reading.writesChangedAt}
+          WHERE ${storageAsRead(tx, tenant)}
+          RETURNING *
+        `;
+        if (row && event) await eventQueries(tx).create(event);
+        return row ?? null;
+      }) as Promise<ManagedDbTenant | null>;
     },
 
     async syncTenantDesiredExtensions(

@@ -286,6 +286,7 @@ export class ManagedDbService {
     storage_used_bytes: string | null;
     storage_measured_at: Date | null;
     storage_state: ManagedDbStorageState;
+    storage_writes_changed_at?: Date | null;
     desired_extensions: string[];
     enabled_extensions: string[];
     desired_roles?: ManagedDbDesiredRole[];
@@ -313,7 +314,8 @@ export class ManagedDbService {
       storage_gb: tenant.storage_gb ?? null,
       storage_used_bytes: tenant.storage_used_bytes == null ? null : Number(tenant.storage_used_bytes),
       storage_measured_at: tenant.storage_measured_at?.toISOString() ?? null,
-      storage_state: tenant.storage_state,
+      // Full, with its writes about to be stopped and not stopped yet: say no more than is so.
+      storage_state: tenant.storage_state === 'full' && !tenant.storage_writes_changed_at ? 'warning' : tenant.storage_state,
       declared_extensions: tenant.desired_extensions ?? [],
       enabled_extensions: tenant.enabled_extensions ?? [],
       installed_extensions: extensions?.installed_extensions,

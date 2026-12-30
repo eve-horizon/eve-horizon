@@ -7,12 +7,14 @@
 -- At its size a database is made read-only by default (ALTER DATABASE ... SET
 -- default_transaction_read_only = on), and storage_state is 'full'.
 -- storage_writes_changed_at is the server's time of the last such change:
--- sessions older than it still follow the setting before.
+-- sessions older than it still follow the setting before. The row says 'full'
+-- before the setting is made; until it is, there is no such time.
 --
 -- Rollback: the previous release reads none of these columns and lifts
--- nothing, so a database that is full stays read-only by default. Before
--- rolling back, list them (storage_state = 'full') and, for each, run
--- ALTER DATABASE "<db_name>" RESET default_transaction_read_only.
+-- nothing, so a database that is full would stay read-only by default. Before
+-- rolling back, set storage_gb and storage_measured_at to NULL in every row,
+-- and wait until the reconciler has left none 'full' (docs/system/db.md,
+-- "Storage size").
 
 -- Do not queue behind a long transaction holding the table.
 SET LOCAL lock_timeout = '5s';

@@ -15,10 +15,15 @@
  * the change (a connection pool's, say) are ended when they are between
  * transactions, and at once when they are writing as the database fills.
  *
+ * The setting lives on the tenant's server and what Eve knows of it in Eve's
+ * own database, so no transaction covers both. The row says `full` before the
+ * setting is made (`claim`) and no longer says so only after it is lifted: a
+ * look cut short at any point leaves a row that the next one puts right.
+ *
  * These helpers run as the platform login on the server's admin database.
- * They need no superuser: that login is a member of the tenant owner, and is
- * made one of each declared role, which PostgreSQL asks for to see a role's
- * sessions and to end them.
+ * They need no superuser: that login is a member of the tenant owner. To see
+ * a declared role's sessions and end them PostgreSQL asks for membership of
+ * that role too, which it takes for each look and gives back.
  */
 
 import {
@@ -40,12 +45,16 @@ export interface ManagedDbStorageTarget {
   storage_writes_changed_at: Date | null;
   /** The tenant's logins: its owner and declared roles. */
   logins: string[];
+  /** A look at an earlier row changed the setting, so it is Eve's whatever this row says. */
+  settingIsEves?: boolean;
 }
 
 export interface ManagedDbStorageReading {
   usedBytes: number;
   state: ManagedDbStorageState;
   writesChangedAt: Date | null;
+  /** The database's read-only default is Eve's to change. */
+  settingIsEves: boolean;
   /** Sessions ended by this look. */
   ended: number;
 }
@@ -54,23 +63,38 @@ export interface ManagedDbStorageReading {
 const SESSION_LOOKS = 5;
 const SESSION_LOOK_PAUSE_MS = 100;
 
+/** Another transaction may hold a lock on the database's settings for as long as it is open. */
+const LOCK_TIMEOUT = '2s';
+
+/** Run `work` in one transaction that gives up (SQLSTATE 55P03) rather than wait longer than a moment for a lock. */
+export async function withLockTimeout<T>(sql: Db, work: (tx: Db) => Promise<T>): Promise<T> {
+  return sql.begin(async (rawTx) => {
+    const tx = rawTx as unknown as Db;
+    await tx.unsafe(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`);
+    return work(tx);
+  }) as Promise<T>;
+}
+
 /**
  * Measure a tenant database and bring it in line with its size: writes
- * stopped at it, let back below it. Null when there is no such database.
- * Safe to repeat, and what an earlier run left half done is finished: the
- * server's own setting is read each time, not remembered.
+ * stopped at it, let back below it. Null when there is no such database, or
+ * when `claim` could not move the row to `full` (the row has moved: look
+ * again). Safe to repeat, and what an earlier look left half done is
+ * finished: the server's own setting is read each time, not remembered.
  */
 export async function holdManagedDbStorage(
   adminSql: Db,
   target: ManagedDbStorageTarget,
+  claim: (usedBytes: number) => Promise<boolean>,
 ): Promise<ManagedDbStorageReading | null> {
-  const [found] = await adminSql<{ used_bytes: string; read_only: boolean }[]>`
+  const [found] = await adminSql<{ used_bytes: string; read_only: boolean; now: string }[]>`
     SELECT pg_catalog.pg_database_size(d.oid) AS used_bytes,
            EXISTS (
              SELECT 1 FROM pg_catalog.pg_db_role_setting s
              WHERE s.setdatabase = d.oid AND s.setrole = 0
                AND 'default_transaction_read_only=on' = ANY (s.setconfig)
-           ) AS read_only
+           ) AS read_only,
+           ${adminSql.unsafe(SERVER_TIME)} AS now
     FROM pg_catalog.pg_database d
     WHERE d.datname = ${target.db_name}
   `;
@@ -80,13 +104,21 @@ export async function holdManagedDbStorage(
   const previous = target.storage_measured_at === null ? null : target.storage_state;
   const state = managedDbStorageState(usedBytes, target.storage_gb, previous);
   const stopped = state === 'full';
-  let writesChangedAt = target.storage_writes_changed_at;
-
+  const wasFull = target.storage_state === 'full';
   // A database with no size is its owner's to make read-only, unless Eve did.
-  const held = target.storage_gb !== null || target.storage_state === 'full';
-  if (held && (found.read_only !== stopped || (target.storage_state === 'full') !== stopped)) {
+  const settingIsEves = target.storage_gb !== null || wasFull || target.settingIsEves === true;
+
+  if (stopped && !wasFull && !(await claim(usedBytes))) return null;
+
+  // Writes were let back at the time an `ok` row holds, which says nothing of when they stopped.
+  let writesChangedAt = stopped && !wasFull ? null : target.storage_writes_changed_at;
+  if (settingIsEves && (found.read_only !== stopped || wasFull !== stopped || (stopped && !writesChangedAt))) {
     if (found.read_only !== stopped) await setWrites(adminSql, target.db_name, stopped);
     writesChangedAt = await serverTime(adminSql);
+  } else if (writesChangedAt && writesChangedAt.getTime() > Number(found.now)) {
+    // The server's clock has gone back (another machine, say): against a time
+    // still to come every session is an older one, and each would be ended.
+    writesChangedAt = new Date(Number(found.now));
   }
 
   let ended = 0;
@@ -95,19 +127,20 @@ export async function holdManagedDbStorage(
     ended = sessions.ended;
     if (sessions.left === 0 && !stopped) writesChangedAt = null;
   }
-  return { usedBytes, state, writesChangedAt, ended };
+  return { usedBytes, state, writesChangedAt, settingIsEves, ended };
 }
 
 async function setWrites(adminSql: Db, dbName: string, stopped: boolean): Promise<void> {
   const change = stopped ? 'SET default_transaction_read_only = on' : 'RESET default_transaction_read_only';
-  await adminSql.unsafe(`ALTER DATABASE ${quotePostgresIdentifier(dbName)} ${change}`);
+  await withLockTimeout(adminSql, (tx) => tx.unsafe(`ALTER DATABASE ${quotePostgresIdentifier(dbName)} ${change}`));
 }
 
-/** The server's clock, a millisecond on: a Date keeps no more, and must not fall before the change just made. */
+/** The server's clock in milliseconds, one on: a Date keeps no more, and must not fall before a change just made. */
+const SERVER_TIME =
+  "((pg_catalog.extract('epoch', pg_catalog.clock_timestamp()) * 1000)::pg_catalog.int8 + 1)::pg_catalog.text";
+
 async function serverTime(adminSql: Db): Promise<Date> {
-  const [row] = await adminSql<{ now: string }[]>`
-    SELECT ((pg_catalog.extract('epoch', pg_catalog.clock_timestamp()) * 1000)::pg_catalog.int8 + 1)::pg_catalog.text AS now
-  `;
+  const [row] = await adminSql.unsafe<{ now: string }[]>(`SELECT ${SERVER_TIME} AS now`);
   return new Date(Number(row.now));
 }
 
@@ -123,38 +156,61 @@ async function endOlderSessions(
   changedAt: Date,
   stopped: boolean,
 ): Promise<{ ended: number; left: number }> {
-  for (const login of target.logins) {
-    const [role] = await adminSql<{ member: boolean }[]>`
-      SELECT pg_catalog.pg_has_role(CURRENT_USER, r.oid, 'USAGE') AS member
-      FROM pg_catalog.pg_roles r WHERE r.rolname = ${login}
-    `;
-    if (role && !role.member) await adminSql.unsafe(`GRANT ${quotePostgresIdentifier(login)} TO CURRENT_USER`);
-  }
-
   const ended = new Set<number>();
   let left = 0;
   for (let look = 1; look <= SESSION_LOOKS; look++) {
     left = 0;
-    for (const login of target.logins) {
-      const sessions = await adminSql<{ pid: number; ended: boolean }[]>`
-        SELECT a.pid, CASE
-                 WHEN a.state = 'idle' OR (${stopped} AND a.backend_xid IS NOT NULL)
-                 THEN pg_catalog.pg_terminate_backend(a.pid)
-                 ELSE false
-               END AS ended
-        FROM pg_catalog.pg_stat_activity a
-        WHERE a.datname = ${target.db_name}
-          AND a.usename = ${login}
-          AND a.application_name <> ${MANAGED_DB_EVE_SESSION}
-          AND a.backend_start < ${changedAt}
-      `;
-      for (const session of sessions) {
-        if (session.ended) ended.add(session.pid);
-        else left++;
+    // A transaction for each look: within one, the server shows its sessions as they first were.
+    const sessions = await asMemberOf(adminSql, target.logins, async (tx) => {
+      const found: { pid: number; ended: boolean }[] = [];
+      for (const login of target.logins) {
+        found.push(...await tx<{ pid: number; ended: boolean }[]>`
+          SELECT a.pid, CASE
+                   WHEN a.state = 'idle' OR (${stopped} AND a.backend_xid IS NOT NULL)
+                   THEN pg_catalog.pg_terminate_backend(a.pid)
+                   ELSE false
+                 END AS ended
+          FROM pg_catalog.pg_stat_activity a
+          WHERE a.datname = ${target.db_name}
+            AND a.usename = ${login}
+            AND a.application_name <> ${MANAGED_DB_EVE_SESSION}
+            AND a.backend_start < ${changedAt}
+        `);
       }
+      return found;
+    });
+    for (const session of sessions) {
+      if (session.ended) ended.add(session.pid);
+      else left++;
     }
     if (left === 0) break;
     if (look < SESSION_LOOKS) await new Promise((resolve) => setTimeout(resolve, SESSION_LOOK_PAUSE_MS));
   }
   return { ended: ended.size, left };
+}
+
+/**
+ * Run `work` with the platform login a member of these logins, and roll that
+ * back: the login needs a role's rights to end its sessions, and is not to
+ * keep them. Telling a session to end is not undone by the rollback.
+ */
+async function asMemberOf<T>(adminSql: Db, logins: string[], work: (tx: Db) => Promise<T>): Promise<T> {
+  let outcome: { value: T } | undefined;
+  const rollBack = new Error('rolled back on purpose');
+  try {
+    await withLockTimeout(adminSql, async (tx) => {
+      for (const login of logins) {
+        const [role] = await tx<{ member: boolean }[]>`
+          SELECT pg_catalog.pg_has_role(CURRENT_USER, r.oid, 'USAGE') AS member
+          FROM pg_catalog.pg_roles r WHERE r.rolname = ${login}
+        `;
+        if (role && !role.member) await tx.unsafe(`GRANT ${quotePostgresIdentifier(login)} TO CURRENT_USER`);
+      }
+      outcome = { value: await work(tx) };
+      throw rollBack;
+    });
+  } catch (error) {
+    if (error !== rollBack) throw error;
+  }
+  return outcome!.value;
 }

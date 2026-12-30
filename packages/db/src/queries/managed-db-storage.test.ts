@@ -164,7 +164,7 @@ describe('managedDbQueries storage', () => {
     await expect(managedDb.syncTenantStorage(mine.id, 60)).resolves.toMatchObject({ storage_gb: 60 });
   });
 
-  it('refuses a new size below what the database holds, and one it already has it keeps', async () => {
+  it('refuses a first size below what the database holds, and one it already has it keeps', async () => {
     const mine = await managedDb.createTenant(await wanting(null));
     await holds(mine.id, 12.3);
 
@@ -172,6 +172,76 @@ describe('managedDbQueries storage', () => {
     await expect(managedDb.syncTenantStorage(mine.id, 13)).resolves.toMatchObject({ storage_gb: 13 });
     await holds(mine.id, 14);
     await expect(managedDb.syncTenantStorage(mine.id, 13)).resolves.toMatchObject({ storage_gb: 13 });
+  });
+
+  it('keeps the size it has when an earlier, smaller one is asked for that it has outgrown', async () => {
+    const mine = await managedDb.createTenant(await wanting(40));
+    await holds(mine.id, 25);
+
+    await expect(managedDb.syncTenantStorage(mine.id, 20)).resolves.toMatchObject({ storage_gb: 40 });
+    await expect(managedDb.findTenantById(mine.id)).resolves.toMatchObject({ storage_gb: 40 });
+    // Once there is less in it, the next deploy lowers it.
+    await holds(mine.id, 15);
+    await expect(managedDb.syncTenantStorage(mine.id, 20)).resolves.toMatchObject({ storage_gb: 20 });
+  });
+
+  it('says to try again when a first size is asked for of a database nobody has measured', async () => {
+    const mine = await managedDb.createTenant(await wanting(null));
+    await db`UPDATE managed_db_tenants SET provider_tenant_id = 'local:x' WHERE id = ${mine.id}`;
+
+    await expect(managedDb.syncTenantStorage(mine.id, 10)).rejects.toThrow(/has not been measured yet.*Deploy again in a minute/);
+    await expect(managedDb.findTenantById(mine.id)).resolves.toMatchObject({ storage_gb: null });
+    await holds(mine.id, 1);
+    await expect(managedDb.syncTenantStorage(mine.id, 10)).resolves.toMatchObject({ storage_gb: 10 });
+  });
+
+  it('checks the room against the size as it is by then, when two deploys change it', async () => {
+    const mine = await managedDb.createTenant(await wanting(45));
+    const next = await wanting(75);
+    let slow: Promise<string> = Promise.resolve('');
+    // One deploy lowers the size, and another environment takes the room, while a slower deploy asks for 40.
+    await db.begin(async (tx) => {
+      await tx`UPDATE managed_db_tenants SET storage_gb = 20 WHERE id = ${mine.id}`;
+      slow = managedDb.syncTenantStorage(mine.id, 40).then((row) => `given ${row?.storage_gb}`, (error: Error) => error.message);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await managedDbQueries(tx as never).insertTenant(next);
+    });
+
+    expect(await slow).toMatch(/asks for 40Gi.*25 Gi free of the 100 Gi/);
+    await expect(managedDb.findTenantById(mine.id)).resolves.toMatchObject({ storage_gb: 20 });
+  });
+
+  it('keeps no size on the row of a database that is gone, for whichever release uses it next', async () => {
+    const mine = await managedDb.createTenant(await wanting(10));
+    await db`
+      UPDATE managed_db_tenants
+      SET storage_state = 'full', storage_measured_at = NOW(), storage_writes_changed_at = NOW() WHERE id = ${mine.id}
+    `;
+    await holds(mine.id, 11);
+    await managedDb.softDeleteTenant(mine.id);
+    await managedDb.markTenantDeleted(mine.id);
+
+    // As an older release makes it live again: it names no column of the storage's.
+    await db`UPDATE managed_db_tenants SET status = 'provisioning', deleted_at = NULL WHERE id = ${mine.id}`;
+    await expect(managedDb.findTenantById(mine.id)).resolves.toMatchObject({
+      storage_gb: null, storage_used_bytes: null, storage_measured_at: null, storage_state: 'ok', storage_writes_changed_at: null,
+    });
+  });
+
+  it('claims a full database once, from the row as it was read', async () => {
+    const mine = await managedDb.createTenant(await wanting(10));
+    const claimed = await managedDb.claimTenantStorageFull(mine, 11 * BYTES_PER_GB);
+    expect(claimed).toMatchObject({ storage_state: 'full', storage_writes_changed_at: null });
+    await expect(managedDb.claimTenantStorageFull(mine, 11 * BYTES_PER_GB)).resolves.toBeNull();
+    await expect(managedDb.recordTenantStorage(mine, { usedBytes: 1, state: 'ok', writesChangedAt: null })).resolves.toBeNull();
+  });
+
+  it('records a time it is given to the microsecond as the one it read', async () => {
+    const mine = await managedDb.createTenant(await wanting(10));
+    await db`UPDATE managed_db_tenants SET storage_state = 'full', storage_writes_changed_at = '2026-12-30 10:00:00.123456+00' WHERE id = ${mine.id}`;
+    const read = await managedDb.findTenantById(mine.id);
+    await expect(managedDb.recordTenantStorage(read!, { usedBytes: 1, state: 'ok', writesChangedAt: null }))
+      .resolves.toMatchObject({ storage_state: 'ok' });
   });
 
   it('records a measurement without touching the age of an operation lock, and forgets it when the size changes', async () => {
@@ -190,7 +260,7 @@ describe('managedDbQueries storage', () => {
     const raised = await managedDb.syncTenantStorage(mine.id, 20);
     expect(raised).toMatchObject({ storage_gb: 20, storage_measured_at: null });
     // A measurement against the old size is not one against the new.
-    await expect(managedDb.recordTenantStorage(recorded!, reading)).resolves.toMatchObject({ storage_measured_at: null });
+    await expect(managedDb.recordTenantStorage(recorded!, reading)).resolves.toBeNull();
   });
 
   it('starts a database afresh when its row is used again after a destroy', async () => {

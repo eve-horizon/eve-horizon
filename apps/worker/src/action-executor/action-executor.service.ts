@@ -894,6 +894,10 @@ export class ActionExecutorService {
       throw err;
     }
 
+    for (const message of deployStatus.warnings ?? []) {
+      await this.appendLog(attemptId, 'warning', { message, timestamp: new Date().toISOString() });
+    }
+
     await this.appendLog(attemptId, 'status', {
       message: `Deployment initiated; waiting up to ${timeout}s for readiness`,
       timestamp: new Date().toISOString(),

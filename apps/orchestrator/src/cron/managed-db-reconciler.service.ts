@@ -9,6 +9,7 @@ import {
   releaseManagedDbSchema,
   ManagedDbSchemaConflictError,
   holdManagedDbStorage,
+  withLockTimeout,
   type Db,
   type ManagedDbSchemaTarget,
   type ManagedDbTenant,
@@ -16,7 +17,7 @@ import {
   orgQueries,
   projectQueries,
   environmentQueries,
-  eventQueries,
+  type eventQueries,
 } from '@eve/db';
 import {
   formatManagedDbStorage,
@@ -48,6 +49,7 @@ import {
   buildManagedDbSchemaOwnerSql,
   diffManagedDbRoles,
   hasManagedDbRoleChanges,
+  managedDbServerStorageProblem,
   isManagedDbRoleGrants,
   managedDbRoleOwnedSchema,
   MANAGED_DB_LOCAL_STORAGE_GB_ENV,
@@ -100,7 +102,6 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
   private readonly orgs: ReturnType<typeof orgQueries>;
   private readonly projects: ReturnType<typeof projectQueries>;
   private readonly environments: ReturnType<typeof environmentQueries>;
-  private readonly events: ReturnType<typeof eventQueries>;
 
   constructor(@Inject('DB') private readonly db: Db) {
     this.managedDb = managedDbQueries(db);
@@ -108,7 +109,6 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     this.orgs = orgQueries(db);
     this.projects = projectQueries(db);
     this.environments = environmentQueries(db);
-    this.events = eventQueries(db);
   }
 
   async onModuleInit(): Promise<void> {
@@ -121,6 +121,14 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     if (process.env.EVE_MANAGED_DB_LOCAL_SEED === 'true') {
       await this.seedLocalInstance();
       await this.applyLocalStorage();
+    }
+    for (const instance of await this.managedDb.listInstances()) {
+      const problem = managedDbServerStorageProblem(instance.capacity_json);
+      if (problem) {
+        this.logger.error(
+          `[managed-db-reconciler] Instance ${instance.id}: ${problem}. Until it is, no size is refused for lack of room there`,
+        );
+      }
     }
 
     // Tenants provisioned before isolation existed get it once, in the
@@ -222,7 +230,8 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
    * a warning at 80%, writes stopped at the size, and back once it is below
    * (holdManagedDbStorage). One connection to each server and one catalog
    * query for each database, so it runs on every beat. A tenant that fails
-   * is logged and tried again on the next.
+   * is logged and tried again on the next; an instance that does not answer
+   * is left until then, for each try would wait out the connection's limit.
    */
   async holdStorage(): Promise<void> {
     if (this.holdingStorage) return; // Prevent overlap
@@ -236,9 +245,20 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
         const adminSql = this.connectToInstance(instance);
         try {
           for (const { id } of tenants) {
-            // Read again just before: a deploy may have changed the size since.
-            const tenant = await this.managedDb.findTenantById(id);
-            if (tenant) await this.holdTenantStorage(adminSql, tenant);
+            try {
+              await this.holdTenantStorage(adminSql, id);
+            } catch (err) {
+              const reason = err instanceof Error ? err.message : String(err);
+              if (isServerAnswer(err)) {
+                this.logger.error(`[managed-db-reconciler] Could not measure tenant ${id}: ${reason}`);
+                continue;
+              }
+              this.logger.error(
+                `[managed-db-reconciler] Instance ${instance.id} does not answer; its databases are not measured ` +
+                `until the next beat: ${reason}`,
+              );
+              break;
+            }
           }
         } finally {
           await adminSql.end();
@@ -249,48 +269,67 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     }
   }
 
-  private async holdTenantStorage(adminSql: Db, tenant: ManagedDbTenant): Promise<void> {
-    try {
-      const roles = await this.managedDb.listTenantRoles(tenant.id);
-      const reading = await holdManagedDbStorage(adminSql, {
-        ...tenant,
-        logins: [tenant.db_user, ...roles.map((role) => role.db_user)],
-      });
+  /**
+   * One look at one tenant. Another orchestrator, a deploy, or an operation
+   * on the tenant may change its row meanwhile. What this look did then goes
+   * unrecorded, and it looks again at once: the setting it may have made is
+   * Eve's to lift, whatever the row now says.
+   */
+  private async holdTenantStorage(adminSql: Db, tenantId: string): Promise<void> {
+    let settingIsEves = false;
+    for (let look = 1; look <= STORAGE_LOOKS; look++) {
+      let tenant = await this.managedDb.findTenantById(tenantId);
+      if (!tenant) return;
+      const before = tenant;
+      const roles = await this.managedDb.listTenantRoles(tenantId);
+
+      let moved = false;
+      const reading = await holdManagedDbStorage(
+        adminSql,
+        { ...tenant, logins: [tenant.db_user, ...roles.map((role) => role.db_user)], settingIsEves },
+        async (usedBytes) => {
+          const claimed = await this.managedDb.claimTenantStorageFull(before, usedBytes);
+          moved = !claimed;
+          tenant = claimed ?? tenant;
+          return !moved;
+        },
+      );
+      if (moved) continue;
       if (!reading) return;
+      settingIsEves = reading.settingIsEves;
       if (reading.ended > 0) {
         this.logger.log(
-          `[managed-db-reconciler] Ended ${reading.ended} session(s) of tenant ${tenant.id} older than its last storage change`,
+          `[managed-db-reconciler] Ended ${reading.ended} session(s) of tenant ${tenantId} older than its last storage change`,
         );
       }
-      const recorded = await this.managedDb.recordTenantStorage(tenant, reading);
-      if (recorded && reading.state !== tenant.storage_state) {
-        await this.reportStorageChange(tenant, reading.usedBytes, reading.state);
+      const change = storageChange(tenant, reading);
+      const event = change && await this.storageEvent(tenant, reading, change);
+      if (await this.managedDb.recordTenantStorage(tenant, reading, event)) {
+        this.logStorageChange(before, reading);
+        return;
       }
-    } catch (err) {
-      this.logger.error(
-        `[managed-db-reconciler] Could not measure tenant ${tenant.id}: ${err instanceof Error ? err.message : String(err)}`,
-      );
     }
+    this.logger.warn(`[managed-db-reconciler] Storage of tenant ${tenantId} keeps changing; looking again on the next beat`);
   }
 
-  /** For the operator the log, and for the owner an event of the project, when a database nears its size, fills, or has room again. */
-  private async reportStorageChange(
-    tenant: ManagedDbTenant,
-    usedBytes: number,
-    state: ManagedDbStorageState,
-  ): Promise<void> {
-    const change = state === 'ok' && tenant.storage_state === 'warning'
-      ? null
-      : tenant.storage_state === 'full' ? 'resumed' : state;
-    const size = tenant.storage_gb === null ? 'no size' : `${tenant.storage_gb} Gi`;
-    const line = `[managed-db-reconciler] Storage of tenant ${tenant.id} (service "${tenant.service_name}"): ` +
-      `${formatManagedDbStorage(usedBytes)} used of ${size}, ${tenant.storage_state} -> ${state}`;
-    if (state === 'ok' || change === 'resumed') this.logger.log(line);
+  /** For the operator, the log. */
+  private logStorageChange(before: ManagedDbTenant, reading: { usedBytes: number; state: ManagedDbStorageState }): void {
+    if (before.storage_state === reading.state) return;
+    const size = before.storage_gb === null ? 'no size' : `${before.storage_gb} Gi`;
+    const line = `[managed-db-reconciler] Storage of tenant ${before.id} (service "${before.service_name}"): ` +
+      `${formatManagedDbStorage(reading.usedBytes)} used of ${size}, ${before.storage_state} -> ${reading.state}`;
+    if (reading.state === 'ok' || before.storage_state === 'full') this.logger.log(line);
     else this.logger.warn(line);
-    if (!change) return;
+  }
 
+  /** For the owner, an event of the project. */
+  private async storageEvent(
+    tenant: ManagedDbTenant,
+    reading: { usedBytes: number; state: ManagedDbStorageState },
+    change: StorageChange,
+  ): Promise<Parameters<ReturnType<typeof eventQueries>['create']>[0]> {
     const environment = tenant.env_id ? await this.environments.findById(tenant.env_id) : null;
-    await this.events.create({
+    return {
       id: generateEventId(),
       project_id: tenant.project_id,
       type: `system.db.storage.${change}`,
@@ -304,11 +343,11 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
         tenant_id: tenant.id,
         service: tenant.service_name,
         storage_gb: tenant.storage_gb,
-        used_bytes: usedBytes,
-        writes: state === 'full' ? 'stopped' : 'on',
+        used_bytes: reading.usedBytes,
+        writes: reading.state === 'full' ? 'stopped' : 'on',
       },
       dedupe_key: null,
-    });
+    };
   }
 
   private async reconcileTenant(tenant: ManagedDbTenant): Promise<void> {
@@ -518,7 +557,13 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     // that changed after the start-up pass is not left without it.
     const instance = await this.managedDb.findInstanceById(tenant.instance_id);
     if (instance?.provider === 'local') {
-      await this.isolateTenant(instance, tenant);
+      try {
+        await this.isolateTenant(instance, tenant);
+      } catch (err) {
+        // Already so since it was provisioned, and made sure of again next time.
+        if (!isLockTimeout(err)) throw err;
+        this.logger.warn(`[managed-db-reconciler] Isolation of tenant ${tenant.id} not checked: lock timeout`);
+      }
     }
 
     // A size raised on a full database lets writes back before the deploy
@@ -526,7 +571,13 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     if (instance?.provider === 'local' && tenant.storage_state === 'full') {
       const adminSql = this.connectToInstance(instance);
       try {
-        await this.holdTenantStorage(adminSql, tenant);
+        await this.holdTenantStorage(adminSql, tenant.id);
+      } catch (err) {
+        // Tried again on every beat; the deploy need not fail for it.
+        this.logger.error(
+          `[managed-db-reconciler] Could not let the writes of tenant ${tenant.id} back yet: ` +
+          (err instanceof Error ? err.message : String(err)),
+        );
       } finally {
         await adminSql.end();
       }
@@ -567,15 +618,22 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     const roles = await this.managedDb.listTenantRoles(tenant.id);
     const adminSql = this.connectToInstance(instance);
     try {
-      await this.applyDatabaseConnectionLimit(
-        adminSql,
-        tenant.db_name,
-        managedDbDatabaseConnectionLimit(limits),
-        before ? managedDbDatabaseConnectionLimit(before) : undefined,
-      );
-      for (const login of [tenant.db_user, ...roles.map((role) => role.db_user)]) {
-        await this.applyConnectionLimit(adminSql, login, limits.connectionLimitSql, before?.connectionLimitSql);
-      }
+      await withLockTimeout(adminSql, async (tx) => {
+        await this.applyDatabaseConnectionLimit(
+          tx,
+          tenant.db_name,
+          managedDbDatabaseConnectionLimit(limits),
+          before ? managedDbDatabaseConnectionLimit(before) : undefined,
+        );
+        for (const login of [tenant.db_user, ...roles.map((role) => role.db_user)]) {
+          await this.applyConnectionLimit(tx, login, limits.connectionLimitSql, before?.connectionLimitSql);
+        }
+      });
+    } catch (err) {
+      if (!isLockTimeout(err)) throw err;
+      const reason = 'another transaction holds a lock on its settings';
+      this.logger.warn(`[managed-db-reconciler] Tenant ${tenant.id} stays at ${tenant.class}: ${reason}`);
+      return { error: { code: 'lock_timeout', message: `Not scaled, still ${tenant.class}: ${reason}. Try again` } };
     } finally {
       await adminSql.end();
     }
@@ -1430,13 +1488,15 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     tenant: { db_name: string; db_user: string; class: string },
     roleUsers: string[],
   ): Promise<void> {
-    await adminSql.unsafe(`REVOKE CONNECT ON DATABASE ${quotePostgresIdentifier(tenant.db_name)} FROM PUBLIC`);
-    const limits = getManagedDbLimits(tenant.class);
-    if (!limits) return;
-    await this.applyDatabaseConnectionLimit(adminSql, tenant.db_name, managedDbDatabaseConnectionLimit(limits));
-    for (const login of [tenant.db_user, ...roleUsers]) {
-      await this.applyConnectionLimit(adminSql, login, limits.connectionLimitSql);
-    }
+    await withLockTimeout(adminSql, async (tx) => {
+      await tx.unsafe(`REVOKE CONNECT ON DATABASE ${quotePostgresIdentifier(tenant.db_name)} FROM PUBLIC`);
+      const limits = getManagedDbLimits(tenant.class);
+      if (!limits) return;
+      await this.applyDatabaseConnectionLimit(tx, tenant.db_name, managedDbDatabaseConnectionLimit(limits));
+      for (const login of [tenant.db_user, ...roleUsers]) {
+        await this.applyConnectionLimit(tx, login, limits.connectionLimitSql);
+      }
+    });
   }
 
   /**
@@ -1666,6 +1726,37 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
     }
     return '16';
   }
+}
+
+/** How often one look at a database starts again when its row has moved, before it is left to the next beat. */
+const STORAGE_LOOKS = 5;
+
+/** What the owner of a database is told of its storage. */
+type StorageChange = 'warning' | 'full' | 'resumed';
+
+/**
+ * What a look has changed, if it is something to tell. `full` in the row
+ * without a time is a database whose writes were about to be stopped: that
+ * they are is news, and that it came to nothing is not.
+ */
+function storageChange(
+  tenant: Pick<ManagedDbTenant, 'storage_state' | 'storage_writes_changed_at'>,
+  reading: { state: ManagedDbStorageState },
+): StorageChange | null {
+  const wasStopped = tenant.storage_state === 'full' && tenant.storage_writes_changed_at !== null;
+  if (reading.state === 'full') return wasStopped ? null : 'full';
+  if (wasStopped) return 'resumed';
+  return tenant.storage_state === 'ok' && reading.state === 'warning' ? 'warning' : null;
+}
+
+/** A statement that gave up waiting for a lock (withLockTimeout). */
+function isLockTimeout(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === '55P03';
+}
+
+/** An error the database server answered with, and not a server that could not be reached. */
+function isServerAnswer(error: unknown): boolean {
+  return typeof error !== 'object' || error === null || !('code' in error) || 'severity' in error;
 }
 
 /** The seeded instances' provider ids: this for db.p1, and with the class after it for the others. */

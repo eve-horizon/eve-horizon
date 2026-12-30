@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { PaginationSchema } from './common.js';
+import { managedDbStorageOverride, managedDbStorageOverrideError } from '../managed-db/storage.js';
 
 const EnvironmentTypeSchema = z.enum(['persistent', 'temporary']);
 const EnvironmentKindSchema = z.enum(['standard', 'preview']);
@@ -23,13 +24,18 @@ export type EnvironmentKind = z.infer<typeof EnvironmentKindSchema>;
  */
 const EnvironmentLabelsSchema = z.record(z.string(), z.string());
 
+const EnvironmentOverridesSchema = z.record(z.unknown()).superRefine((overrides, ctx) => {
+  const service = managedDbStorageOverride(overrides);
+  if (service) ctx.addIssue({ code: z.ZodIssueCode.custom, message: managedDbStorageOverrideError(service) });
+});
+
 export const CreateEnvironmentRequestSchema = z.object({
   name: z.string().min(1),
   type: EnvironmentTypeSchema,
   kind: EnvironmentKindSchema.optional().default('standard'),
   namespace: z.string().optional().nullable(),
   db_ref: z.string().optional().nullable(),
-  overrides: z.record(z.unknown()).optional().nullable(),
+  overrides: EnvironmentOverridesSchema.optional().nullable(),
   labels: EnvironmentLabelsSchema.optional().nullable(),
 });
 
@@ -38,7 +44,7 @@ export type CreateEnvironmentRequest = z.infer<typeof CreateEnvironmentRequestSc
 export const UpdateEnvironmentRequestSchema = z.object({
   namespace: z.string().optional().nullable(),
   db_ref: z.string().optional().nullable(),
-  overrides: z.record(z.unknown()).optional().nullable(),
+  overrides: EnvironmentOverridesSchema.optional().nullable(),
   labels: EnvironmentLabelsSchema.optional().nullable(),
   current_release_id: z.string().optional().nullable(),
   last_failed_release_id: z.string().optional().nullable(),

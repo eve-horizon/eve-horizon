@@ -120,6 +120,23 @@ describe('ManagedDbReconcilerService local seed and providers', () => {
     });
   });
 
+  it('says at start-up which instance states what it has to give so that Eve cannot read it', async () => {
+    delete process.env.EVE_MANAGED_DB_LOCAL_SEED;
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const { service } = createService(platformDb('150008'), {
+      listInstances: vi.fn().mockResolvedValue([
+        { id: 'mdbi_text', provider: 'local', capacity_json: { storage_gb: '200Gi' } },
+        { id: 'mdbi_fine', provider: 'local', capacity_json: { storage_gb: 200 } },
+        { id: 'mdbi_none', provider: 'local', capacity_json: null },
+      ]),
+    });
+    await service.onModuleInit();
+    await service.onModuleDestroy();
+
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/mdbi_text.*whole number of GB above 0.*"200Gi"/));
+  });
+
   it('fails provisioning on a provider it cannot provision for', async () => {
     const tenant = {
       id: 'mdbt_1', status: 'provisioning', instance_id: 'mdbi_cloud', db_name: 'acme-shop-test-1a2b3c',

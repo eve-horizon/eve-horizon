@@ -93,6 +93,15 @@ describe('ManagedDbService status storage', () => {
     });
   });
 
+  it('says a database is full once its writes are stopped, and not before', async () => {
+    const full = { ...tenant, storage_gb: 1, storage_used_bytes: '1073741824', storage_state: 'full' };
+    const state = async (changed: Date | null) =>
+      (await serviceWith({ ...full, storage_writes_changed_at: changed }, []).getManagedDb('proj_shop', 'staging')).storage_state;
+
+    expect(await state(null)).toBe('warning');
+    expect(await state(new Date('2026-11-22T10:05:00Z'))).toBe('full');
+  });
+
   it('shows no size, and nothing measured yet, for a new database that declares none', async () => {
     await expect(serviceWith(tenant, []).getManagedDb('proj_shop', 'staging')).resolves.toMatchObject({
       storage_gb: null, storage_used_bytes: null, storage_measured_at: null, storage_state: 'ok',

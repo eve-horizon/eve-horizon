@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { CreateEnvironmentRequestSchema, UpdateEnvironmentRequestSchema } from '../../schemas/environment.js';
+import { RegisterManagedDbInstanceRequestSchema } from '../../schemas/managed-db.js';
 import { ManifestSchema } from '../../schemas/manifest.js';
 import {
   BYTES_PER_GB,
@@ -100,3 +102,51 @@ describe('managedDbStorageState', () => {
     expect(managedDbStorageState(gb(10.8), 11, 'full')).toBe('full');
   });
 });
+
+describe('a size in the wrong place, or one Eve cannot read', () => {
+  const managed = { 'x-eve': { role: 'managed_db', managed: { class: 'db.p1' } } };
+  const manifest = (overrides: Record<string, unknown>) => ManifestSchema.safeParse({
+    schema: 'eve/compose/v2', services: { db: managed }, environments: { staging: { overrides } },
+  });
+  const sized = { db: { 'x-eve': { managed: { storage: '10Gi' } } } };
+
+  it("refuses a size in a manifest's environment overrides, saying where it goes", () => {
+    const parsed = manifest({ services: sized });
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.issues[0].message).toContain('declare it as services.db.x-eve.managed.storage');
+      expect(parsed.error.issues[0].path).toEqual(['environments', 'staging', 'overrides']);
+    }
+  });
+
+  it('refuses it in the overrides stored on an environment, in either form', () => {
+    for (const overrides of [{ services: sized }, sized]) {
+      expect(UpdateEnvironmentRequestSchema.safeParse({ overrides }).success).toBe(false);
+      expect(CreateEnvironmentRequestSchema.safeParse({ name: 'staging', type: 'persistent', overrides }).success).toBe(false);
+    }
+  });
+
+  it('leaves every other override as it was', () => {
+    const overrides = {
+      services: { db: { 'x-eve': { managed: { class: 'db.p2' } } }, web: { environment: { STORAGE: '10Gi' }, storage: { size: '10Gi' } } },
+    };
+    expect(manifest(overrides).success).toBe(true);
+    expect(UpdateEnvironmentRequestSchema.safeParse({ overrides }).success).toBe(true);
+  });
+
+  it.each([0, -5, 1.5, '200', '200Gi', true])('refuses an instance whose storage_gb is %j', (storage_gb) => {
+    const parsed = RegisterManagedDbInstanceRequestSchema.safeParse({ ...instance, capacity_json: { max_tenants: 5, storage_gb } });
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) expect(parsed.error.issues[0].message).toMatch(/must be a whole number of GB above 0, e.g. 200, and is/);
+  });
+
+  it('takes an instance that says it as a number, or not at all', () => {
+    for (const capacity_json of [undefined, {}, { max_tenants: 5 }, { storage_gb: 200 }]) {
+      expect(RegisterManagedDbInstanceRequestSchema.safeParse({ ...instance, capacity_json }).success).toBe(true);
+    }
+  });
+});
+
+const instance = {
+  provider: 'local', provider_instance_id: 'reporting', region: 'local', engine_version: '16', host: 'db.internal', instance_class: 'db.p1',
+};
