@@ -3,6 +3,7 @@ import { serviceHelperEnv } from '../process-isolation.js';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import type { ObjectStorageClient } from '../storage/index.js';
+import { MANAGED_DB_EVE_SESSION } from './storage.js';
 
 export interface SnapshotExecutorConfig {
   host: string;
@@ -53,7 +54,7 @@ export async function executeSnapshot(
   ];
 
   const child = spawn('pg_dump', args, {
-    env: serviceHelperEnv({ PGPASSWORD: dbConfig.password }),
+    env: serviceHelperEnv({ PGPASSWORD: dbConfig.password, PGAPPNAME: MANAGED_DB_EVE_SESSION }),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -136,8 +137,15 @@ export async function executeRestore(
     `--username=${dbConfig.username}`,
   ];
 
+  // A database at its storage size is read-only by default, and pg_restore
+  // counts the refusals as warnings (exit 1): it would seem to have worked.
+  // The name keeps the session from being ended if the database fills meanwhile.
   const child = spawn('pg_restore', args, {
-    env: serviceHelperEnv({ PGPASSWORD: dbConfig.password }),
+    env: serviceHelperEnv({
+      PGPASSWORD: dbConfig.password,
+      PGAPPNAME: MANAGED_DB_EVE_SESSION,
+      PGOPTIONS: '-c default_transaction_read_only=off',
+    }),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 

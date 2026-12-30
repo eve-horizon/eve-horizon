@@ -103,20 +103,39 @@ function normalizeMigrations(options: MigrateOptions): MigrationInput[] {
   return loadMigrationsFromDir(options.migrationsDir);
 }
 
+/**
+ * A connection that changes the database. Its transactions say READ WRITE: a
+ * managed database at its storage size is read-only by default, and a
+ * migration goes on there (it may be what clears space). The application name
+ * is the one Eve leaves alone when it ends the sessions of a database that
+ * has just filled (MANAGED_DB_EVE_SESSION in @eve/shared, which this package
+ * does not carry).
+ */
+function connectToWrite(connectionUrl: string): ReturnType<typeof postgres> {
+  return postgres(connectionUrl, {
+    max: 1,
+    idle_timeout: 10,
+    connect_timeout: 30,
+    connection: { application_name: 'eve-platform' },
+  });
+}
+
 async function ensureMigrationsTable(db: ReturnType<typeof postgres>): Promise<void> {
-  await db`
+  await db.begin('read write', (tx) => tx.unsafe(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       name TEXT PRIMARY KEY,
       checksum TEXT NOT NULL,
       applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
-  `;
+  `));
 }
 
 async function ensureExtensions(db: ReturnType<typeof postgres>): Promise<void> {
   console.log('Ensuring optional migration prerequisites...');
-  await db`CREATE EXTENSION IF NOT EXISTS pgcrypto`;
-  await db`CREATE EXTENSION IF NOT EXISTS "uuid-ossp"`;
+  await db.begin('read write', async (tx) => {
+    await tx.unsafe('CREATE EXTENSION IF NOT EXISTS pgcrypto');
+    await tx.unsafe('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"');
+  });
 }
 
 export async function listMigrations(options: MigrateOptions): Promise<MigrationStatus[]> {
@@ -153,11 +172,7 @@ export async function listMigrations(options: MigrateOptions): Promise<Migration
 
 export async function applyMigrations(options: MigrateOptions): Promise<MigrationResult[]> {
   const migrations = normalizeMigrations(options);
-  const db = postgres(options.connectionUrl, {
-    max: 1,
-    idle_timeout: 10,
-    connect_timeout: 30,
-  });
+  const db = connectToWrite(options.connectionUrl);
 
   try {
     await ensureMigrationsTable(db);
@@ -195,7 +210,7 @@ export async function applyMigrations(options: MigrateOptions): Promise<Migratio
       }
 
       try {
-        await db.begin(async (tx) => {
+        await db.begin('read write', async (tx) => {
           await tx.unsafe(migration.sql);
           await tx.unsafe(
             'INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)',
@@ -211,10 +226,10 @@ export async function applyMigrations(options: MigrateOptions): Promise<Migratio
         const isAlreadyExists = /already exists/i.test(msg);
         if (isBaseline && isAlreadyExists) {
           console.log(`  → ${migration.name} (baselined — schema already present)`);
-          await db`
-            INSERT INTO schema_migrations (name, checksum)
-            VALUES (${migration.name}, ${checksum})
-          `;
+          await db.begin('read write', (tx) => tx.unsafe(
+            'INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)',
+            [migration.name, checksum],
+          ));
           results.push({ filename: migration.name, applied: true, checksum });
           continue;
         }
@@ -235,14 +250,10 @@ export async function applyMigrations(options: MigrateOptions): Promise<Migratio
 }
 
 export async function resetSchema(connectionUrl: string): Promise<void> {
-  const db = postgres(connectionUrl, {
-    max: 1,
-    idle_timeout: 10,
-    connect_timeout: 30,
-  });
+  const db = connectToWrite(connectionUrl);
 
   try {
-    await db.unsafe('DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;');
+    await db.begin('read write', (tx) => tx.unsafe('DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'));
   } finally {
     await db.end();
   }

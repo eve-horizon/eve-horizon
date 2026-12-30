@@ -8,6 +8,9 @@ import {
   generateManagedDbUser,
   isValidManagedDbClass,
   getManagedDbLimits,
+  managedDbServerStorageGb,
+  selectInstanceForScale,
+  type ManagedDbStorageState,
 } from '@eve/shared';
 
 @Injectable()
@@ -89,6 +92,19 @@ export class ManagedDbService {
     }
     if (tenant.class === desiredClass) {
       return { message: 'Already at requested class', tenant_id: tenant.id };
+    }
+
+    const instance = await this.managedDb.findInstanceById(tenant.instance_id);
+    if (!instance) {
+      throw new NotFoundException(`Backing instance ${tenant.instance_id} not found`);
+    }
+    const target = selectInstanceForScale({
+      dbClass: desiredClass,
+      current: instance,
+      instances: await this.managedDb.listActiveInstancesWithCounts(),
+    });
+    if ('refused' in target) {
+      throw new BadRequestException(`Cannot scale from ${tenant.class} to ${desiredClass}: ${target.refused}`);
     }
 
     const token = crypto.randomUUID();
@@ -258,6 +274,10 @@ export class ManagedDbService {
     status: string;
     last_error_code: string | null;
     last_error_message: string | null;
+    storage_gb: number | null;
+    storage_used_bytes: string | null;
+    storage_measured_at: Date | null;
+    storage_state: ManagedDbStorageState;
     desired_extensions: string[];
     enabled_extensions: string[];
     desired_roles?: ManagedDbDesiredRole[];
@@ -281,6 +301,11 @@ export class ManagedDbService {
       status: tenant.status,
       last_error_code: tenant.last_error_code,
       last_error_message: tenant.last_error_message,
+      // The declared size, and what the database held when last measured.
+      storage_gb: tenant.storage_gb ?? null,
+      storage_used_bytes: tenant.storage_used_bytes === null ? null : Number(tenant.storage_used_bytes),
+      storage_measured_at: tenant.storage_measured_at?.toISOString() ?? null,
+      storage_state: tenant.storage_state,
       declared_extensions: tenant.desired_extensions ?? [],
       enabled_extensions: tenant.enabled_extensions ?? [],
       installed_extensions: extensions?.installed_extensions,

@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
 import * as crypto from 'crypto';
-import { managedDbQueries } from '@eve/db';
+import { managedDbNoRoomError, managedDbQueries } from '@eve/db';
 import {
   type ManagedDbTrustInput,
   type Manifest,
@@ -11,6 +11,9 @@ import {
   generateManagedDbUser,
   generateManagedDbTenantId,
   selectBestInstance,
+  managedDbFreeStorage,
+  managedDbServerStorageGb,
+  parseManagedDbStorage,
   resolveBackupConfig,
   resolveManagedDbTrustBundle,
   normalizeManagedDbExtensions,
@@ -91,6 +94,7 @@ export class ManagedDbProvisioner {
       const dbClass = config?.class ?? 'db.p1';
       const desiredExtensions = normalizeManagedDbExtensions(config?.extensions ?? []);
       const desiredRoles = normalizeManagedDbRoles(config?.roles ?? []);
+      const storageGb = parseManagedDbStorage(config?.storage);
 
       // Check for existing tenant
       let tenant = await this.managedDb.findTenantByEnv(params.envId, serviceName);
@@ -109,6 +113,15 @@ export class ManagedDbProvisioner {
             untrustedManagedDbExtensionError(added[0]),
           );
         }
+      }
+
+      // A size that cannot be given is refused here, before anything of the
+      // tenant changes; one that was raised on a full database lets writes
+      // back before the deploy goes on.
+      let writesReturning = false;
+      if (tenant && (tenant.storage_gb ?? null) !== storageGb) {
+        writesReturning = tenant.storage_state === 'full';
+        tenant = (await this.managedDb.syncTenantStorage(tenant.id, storageGb)) ?? tenant;
       }
 
       if (tenant?.status === 'failed') {
@@ -146,9 +159,21 @@ export class ManagedDbProvisioner {
           dbClass,
           instances: instancesWithCounts,
           tenantCounts,
+          storageGb,
         });
 
         if (!placement) {
+          const roomiest = storageGb === null ? undefined : instancesWithCounts
+            .filter((instance) => selectBestInstance({ dbClass, instances: [instance], tenantCounts }) !== null)
+            .sort((a, b) => (managedDbFreeStorage(b) ?? 0) - (managedDbFreeStorage(a) ?? 0))[0];
+          if (roomiest && storageGb !== null) {
+            throw new Error(managedDbNoRoomError(
+              serviceName,
+              storageGb,
+              managedDbFreeStorage(roomiest) ?? 0,
+              managedDbServerStorageGb(roomiest.capacity_json) ?? 0,
+            ));
+          }
           throw new Error(
             `No available managed DB instance for class "${dbClass}". ` +
             `Ensure a local or cloud instance is registered and available.`,
@@ -171,6 +196,7 @@ export class ManagedDbProvisioner {
           class: dbClass,
           desired_extensions: desiredExtensions,
           desired_roles: desiredRoles,
+          storage_gb: storageGb,
         });
 
         this.logger.log(
@@ -189,7 +215,7 @@ export class ManagedDbProvisioner {
       const pendingRoleChanges = tenant.status === 'ready'
         ? hasManagedDbRoleChanges(diffManagedDbRoles(desiredRoles, await this.managedDb.listTenantRoles(tenant.id)))
         : false;
-      if ((missingExtensions.length > 0 || pendingRoleChanges) && tenant.status === 'ready') {
+      if ((missingExtensions.length > 0 || pendingRoleChanges || writesReturning) && tenant.status === 'ready') {
         const token = crypto.randomUUID();
         const locked = await this.managedDb.acquireOperationLock(tenant.id, token);
         if (locked) {
@@ -199,7 +225,8 @@ export class ManagedDbProvisioner {
           this.logger.log(
             `Requested managed DB reconcile for tenant ${tenant.id}` +
             (missingExtensions.length > 0 ? ` (extensions: ${missingExtensions.join(', ')})` : '') +
-            (pendingRoleChanges ? ' (roles changed)' : ''),
+            (pendingRoleChanges ? ' (roles changed)' : '') +
+            (writesReturning ? ' (storage size changed on a full database)' : ''),
           );
         } else {
           this.logger.warn(
@@ -291,6 +318,8 @@ export class ManagedDbProvisioner {
         });
       }
       managedValues.set(`${serviceName}.extensions`, desiredExtensions.join(','));
+      // Empty when no size is declared, so an app reads "none" and not the placeholder's text.
+      managedValues.set(`${serviceName}.storage_gb`, storageGb === null ? '' : String(storageGb));
 
       // ${managed.<serviceName>.roles.<name>.url|username|password}
       for (const role of provisionedRoles) {
