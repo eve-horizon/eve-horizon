@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, describeConnectionTarget, type Db } from '@eve/db';
 import { EnvDbService } from './env-db.service';
 import type { SecretsService } from '../secrets/secrets.service';
@@ -71,9 +71,13 @@ describe.skipIf(!testDbUrl)('eve db on a database that is full (real Postgres)',
   it('clears space with --write, giving it back when the table is written anew', async () => {
     const before = await size();
     await sql('DELETE FROM notes WHERE id > 10', true);
-    await sql('CLUSTER notes USING notes_pkey', true);
 
-    expect(before - await size()).toBeGreaterThan(6 * 1024 ** 2);
+    // It keeps rows that a transaction still open in the database may read
+    // (the server's own analyze, now and then), so it may take a second go.
+    await vi.waitFor(async () => {
+      await sql('CLUSTER notes USING notes_pkey', true);
+      expect(before - await size()).toBeGreaterThan(6 * 1024 ** 2);
+    }, { timeout: 15_000, interval: 250 });
   });
 
   it('still writes nothing without --write', async () => {

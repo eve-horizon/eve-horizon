@@ -113,6 +113,21 @@ describe.skipIf(!testDbUrl)('a managed database held to its storage size (real P
     }
   }
 
+  /**
+   * The pool writes again. A statement sent in the moment its session ends is
+   * lost with it, as on any restart of the server, and the next goes to a new
+   * session. What may never be seen again is a refusal: that would be a
+   * session that still follows the old setting.
+   */
+  async function writesAgain(client: Db, body: string): Promise<void> {
+    const seen: Array<string | null> = [];
+    while (seen.slice(-6).filter((code) => code === null).length < 6 && seen.length < 20) {
+      seen.push(await outcome(client`INSERT INTO notes (body) VALUES (${body})`));
+    }
+    expect(seen.slice(-6)).toEqual(Array(6).fill(null));
+    expect(seen.filter((code) => code !== null && code !== '57P01' && code !== 'CONNECTION_CLOSED')).toEqual([]);
+  }
+
   /** Every connection of the pool in use at once, so each has begun a session. */
   const wakePool = () => Promise.all([1, 2, 3].map(() => app`SELECT pg_sleep(0.05)`));
 
@@ -375,7 +390,7 @@ describe.skipIf(!testDbUrl)('a managed database held to its storage size (real P
     expect(await look()).toBe('ok');
 
     // The same pool, never told, on connections it had while the database was full.
-    for (let i = 0; i < 6; i++) expect(await outcome(app`INSERT INTO notes (body) VALUES ('back')`)).toBeNull();
+    await writesAgain(app, 'back');
     expect((await events()).at(-1)).toMatchObject({ type: 'system.db.storage.resumed', payload_json: { writes: 'on' } });
 
     // With no older session left there is nothing more to look for.
@@ -395,7 +410,7 @@ describe.skipIf(!testDbUrl)('a managed database held to its storage size (real P
     await noticed();
 
     expect(await tenant()).toMatchObject({ status: 'ready', storage_gb: 2, storage_state: 'ok' });
-    for (let i = 0; i < 6; i++) expect(await outcome(app`INSERT INTO notes (body) VALUES ('raised')`)).toBeNull();
+    await writesAgain(app, 'raised');
     await expect(managedDb.syncTenantStorage(tenantId, 1)).rejects.toThrow(/holds 1 Gi, so a size of 1Gi would stop its writes/);
   }, 60_000);
 
@@ -406,7 +421,7 @@ describe.skipIf(!testDbUrl)('a managed database held to its storage size (real P
     await managedDb.syncTenantStorage(tenantId, null);
 
     expect(await look()).toBe('ok');
-    expect(await outcome(app`INSERT INTO notes (body) VALUES ('no size')`)).toBeNull();
+    await writesAgain(app, 'no size');
     // From here the setting is the owner's own.
     const sql = await connect('owner');
     await sql.unsafe(`ALTER DATABASE "${dbName}" SET default_transaction_read_only = on`);

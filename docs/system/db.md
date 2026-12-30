@@ -291,7 +291,8 @@ declared roles' sessions that are older than the change, a connection pool's
 included: at once when they are idle, or are writing as the database fills
 (what they had not committed is undone), and once idle when they are reading.
 The same happens when writes come back. To the app it is a short restart of
-the database (`57P01`): a pool must open a new connection when it loses one.
+the database (`57P01`): a pool must open a new connection when it loses one,
+and a statement sent in that moment is lost, so an app should try again.
 To see and end a declared role's sessions, Eve's platform login is made a
 member of that role, as it is of the owner.
 
@@ -311,7 +312,9 @@ the rows' space is used again by that table, and the database stays its size
 until the table is written anew. Through `eve db sql --write` that is `CLUSTER
 <table> USING <index>`; `VACUUM FULL` does the same, but not inside the
 transaction `eve db` uses. Both need room for a second copy of the table
-while they run, which the database's size does not refuse them.
+while they run, which the database's size does not refuse them. Both keep
+rows that a transaction still open in the database may read, and do not say
+so: if the size has not gone down, end the long read and run it again.
 
 **What it does not stop.** This is a default, not a wall. It stops an app that
 has grown, or a load gone wrong. It does not stop someone who means to go on:
