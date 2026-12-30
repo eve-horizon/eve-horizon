@@ -62,8 +62,8 @@ describe.skipIf(!testDbUrl)('a managed database held to its storage size (real P
   }
 
   /** An orchestrator that sees only this spec's rows, on a server other specs may share. */
-  function orchestrator(): ManagedDbReconcilerService {
-    const made = new ManagedDbReconcilerService(db);
+  function orchestrator(evesDb = db): ManagedDbReconcilerService {
+    const made = new ManagedDbReconcilerService(evesDb);
     const own = queriesOf(made);
     own.listInstances = async () => (await managedDb.listInstances()).filter((i) => [instanceId, largerInstanceId].includes(i.id));
     own.listTenantsNeedingReconciliation = async () =>
@@ -473,7 +473,8 @@ describe.skipIf(!testDbUrl)('a managed database held to its storage size (real P
 
     expect(await setReadOnly()).toBe(false);
     await writesAgain(app, 'after a kill');
-    expect(await toldSince(before)).toEqual([]);
+    // The app was refused its writes meanwhile, so its owner hears that they are back.
+    expect(await toldSince(before)).toEqual(['resumed']);
   }, 60_000);
 
   it('goes on where it was killed as it stops writes, and tells it once', async () => {
@@ -521,6 +522,66 @@ describe.skipIf(!testDbUrl)('a managed database held to its storage size (real P
     expect(await setReadOnly()).toBe(false);
     expect((await tenant()).storage_state).toBe('ok');
     await writesAgain(app, 'after an overlap');
+    expect(await toldSince(before)).toEqual(['resumed']);
+  }, 60_000);
+
+  it.each(['dies', 'loses its connection'])(
+    'makes no setting for a size that is gone by then, when it %s next',
+    async (end) => {
+      const before = (await events()).length;
+      const itsOwn = createDb(testDbUrl!);
+      const first = orchestrator(itsOwn);
+      const own = queriesOf(first);
+      const claim = own.claimTenantStorageFull.bind(own);
+      let goOn = () => {};
+      const paused = new Promise<void>((reached) => {
+        own.claimTenantStorageFull = async (...args) => {
+          const claimed = await claim(...args);
+          reached();
+          await new Promise<void>((resolve) => { goOn = resolve; });
+          return claimed;
+        };
+      });
+      await sizeIs(1);
+      const looking = first.holdStorage();
+      await paused;
+
+      // The row says full, and the setting is still to be made, when a deploy takes the size away and another looks.
+      await managedDb.syncTenantStorage(tenantId, null);
+      await service.holdStorage();
+      expect((await tenant()).storage_state).toBe('ok');
+      if (end === 'loses its connection') await itsOwn.end({ timeout: 0 });
+      else own.recordTenantStorage = own.findTenantById = async () => { throw new Error('killed'); };
+      goOn();
+      await looking.catch(() => {});
+
+      expect(await setReadOnly()).toBe(false);
+      await writesAgain(app, end);
+      expect(await toldSince(before)).toEqual([]);
+      await itsOwn.end({ timeout: 0 });
+    },
+    60_000,
+  );
+
+  it('ends no session when space is cleared before the setting could be made', async () => {
+    const before = (await events()).length;
+    const commit = await leaveOpen("SET statement_timeout = '5min'");
+    try {
+      await sizeIs(1);
+      await service.holdStorage();
+      expect(await tenant()).toMatchObject({ storage_state: 'full', storage_writes_changed_at: null });
+    } finally {
+      await commit();
+    }
+    await wakePool();
+    const sessions = () => db`SELECT pid FROM pg_stat_activity WHERE datname = ${dbName} AND application_name = 'app' ORDER BY pid`;
+    const open = await sessions();
+    expect(open.length).toBeGreaterThan(0);
+
+    await sizeIs(2);
+    expect(await look()).toBe('ok');
+
+    expect(await sessions()).toEqual(open);
     expect(await toldSince(before)).toEqual([]);
   }, 60_000);
 
@@ -543,7 +604,11 @@ describe.skipIf(!testDbUrl)('a managed database held to its storage size (real P
     let commit = await leaveOpen("SET statement_timeout = '10min'");
     try {
       await sizeIs(1);
-      expect(await doneWithin(6_000, service.holdStorage())).toBe(true);
+      const looking = service.holdStorage();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      // Nor does a deploy wait for it.
+      expect(await doneWithin(500, managedDb.syncTenantStorage(tenantId, 1))).toBe(true);
+      expect(await doneWithin(6_000, looking)).toBe(true);
       expect(await setReadOnly()).toBe(false);
       expect(await toldSince(before)).toEqual([]);
       await commit();
@@ -632,7 +697,13 @@ describe.skipIf(!testDbUrl)('a managed database held to its storage size (real P
     await look();
     const later = await connect('app');
     expect(await outcome(later`INSERT INTO notes (body) VALUES ('no')`)).toBe(READ_ONLY);
-    await sql.unsafe(`ALTER DATABASE "${dbName}" RESET default_transaction_read_only`);
+    // A size it fits in makes it Eve's again: the way out for a database left read-only.
+    await managedDb.syncTenantStorage(tenantId, 2);
+    await look();
+    await managedDb.syncTenantStorage(tenantId, null);
+    await look();
+    expect(await setReadOnly()).toBe(false);
+    await writesAgain(app, 'left read-only no more');
   });
 
   it('scales the class with its connection limits, and keeps one the operator set', async () => {

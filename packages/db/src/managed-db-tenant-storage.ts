@@ -17,8 +17,9 @@
  *
  * The setting lives on the tenant's server and what Eve knows of it in Eve's
  * own database, so no transaction covers both. The row says `full` before the
- * setting is made (`claim`) and no longer says so only after it is lifted: a
- * look cut short at any point leaves a row that the next one puts right.
+ * setting is made (`claim`), is held so while it is committed (`hold`), and no
+ * longer says so only after it is lifted: a look cut short at any point
+ * leaves a row that the next one puts right.
  *
  * These helpers run as the platform login on the server's admin database.
  * They need no superuser: that login is a member of the tenant owner. To see
@@ -55,8 +56,18 @@ export interface ManagedDbStorageReading {
   writesChangedAt: Date | null;
   /** The database's read-only default is Eve's to change. */
   settingIsEves: boolean;
+  /** Writes had been stopped before this look, whether or not anyone was told. */
+  wereStopped: boolean;
   /** Sessions ended by this look. */
   ended: number;
+}
+
+/** The tenant's row in Eve's own database, as this look read it. Each is false when it has moved since. */
+export interface ManagedDbStorageRow {
+  /** Make it say `full`. */
+  claim(usedBytes: number): Promise<boolean>;
+  /** Keep it from changing until `done`. */
+  hold(done: Promise<void>): Promise<boolean>;
 }
 
 /** A busy session shows as neither idle nor writing for an instant, so look a few times. */
@@ -77,16 +88,16 @@ export async function withLockTimeout<T>(sql: Db, work: (tx: Db) => Promise<T>):
 
 /**
  * Measure a tenant database and bring it in line with its size: writes
- * stopped at it, let back below it. Null when there is no such database, or
- * when `claim` could not move the row to `full` (the row has moved: look
- * again). Safe to repeat, and what an earlier look left half done is
- * finished: the server's own setting is read each time, not remembered.
+ * stopped at it, let back below it. Null when there is no such database, and
+ * `moved` when the row has moved and nothing was done: look again. Safe to
+ * repeat, and what an earlier look left half done is finished: the server's
+ * own setting is read each time, not remembered.
  */
 export async function holdManagedDbStorage(
   adminSql: Db,
   target: ManagedDbStorageTarget,
-  claim: (usedBytes: number) => Promise<boolean>,
-): Promise<ManagedDbStorageReading | null> {
+  row: ManagedDbStorageRow,
+): Promise<ManagedDbStorageReading | 'moved' | null> {
   const [found] = await adminSql<{ used_bytes: string; read_only: boolean; now: string }[]>`
     SELECT pg_catalog.pg_database_size(d.oid) AS used_bytes,
            EXISTS (
@@ -105,15 +116,17 @@ export async function holdManagedDbStorage(
   const state = managedDbStorageState(usedBytes, target.storage_gb, previous);
   const stopped = state === 'full';
   const wasFull = target.storage_state === 'full';
+  // A row may say full of a database whose setting could not be made.
+  const wereStopped = wasFull && (found.read_only || target.storage_writes_changed_at !== null);
   // A database with no size is its owner's to make read-only, unless Eve did.
   const settingIsEves = target.storage_gb !== null || wasFull || target.settingIsEves === true;
 
-  if (stopped && !wasFull && !(await claim(usedBytes))) return null;
+  if (stopped && !wasFull && !(await row.claim(usedBytes))) return 'moved';
 
   // Writes were let back at the time an `ok` row holds, which says nothing of when they stopped.
   let writesChangedAt = stopped && !wasFull ? null : target.storage_writes_changed_at;
-  if (settingIsEves && (found.read_only !== stopped || wasFull !== stopped || (stopped && !writesChangedAt))) {
-    if (found.read_only !== stopped) await setWrites(adminSql, target.db_name, stopped);
+  if (settingIsEves && (found.read_only !== stopped || wereStopped !== stopped || (stopped && !writesChangedAt))) {
+    if (found.read_only !== stopped && !(await setWrites(adminSql, target.db_name, stopped, row))) return 'moved';
     writesChangedAt = await serverTime(adminSql);
   } else if (writesChangedAt && writesChangedAt.getTime() > Number(found.now)) {
     // The server's clock has gone back (another machine, say): against a time
@@ -127,12 +140,33 @@ export async function holdManagedDbStorage(
     ended = sessions.ended;
     if (sessions.left === 0 && !stopped) writesChangedAt = null;
   }
-  return { usedBytes, state, writesChangedAt, settingIsEves, ended };
+  return { usedBytes, state, writesChangedAt, settingIsEves, wereStopped, ended };
 }
 
-async function setWrites(adminSql: Db, dbName: string, stopped: boolean): Promise<void> {
+const ROW_MOVED = new Error('the row has moved');
+
+/**
+ * Stop a database's writes or let them back. They are stopped only while the
+ * row is held as it was read: a size taken away meanwhile would leave a
+ * setting that nothing says is Eve's. The row is held for the commit alone,
+ * after any wait for the database's own lock.
+ */
+async function setWrites(adminSql: Db, dbName: string, stopped: boolean, row: ManagedDbStorageRow): Promise<boolean> {
   const change = stopped ? 'SET default_transaction_read_only = on' : 'RESET default_transaction_read_only';
-  await withLockTimeout(adminSql, (tx) => tx.unsafe(`ALTER DATABASE ${quotePostgresIdentifier(dbName)} ${change}`));
+  let letGo = () => {};
+  const done = new Promise<void>((resolve) => { letGo = resolve; });
+  try {
+    await withLockTimeout(adminSql, async (tx) => {
+      await tx.unsafe(`ALTER DATABASE ${quotePostgresIdentifier(dbName)} ${change}`);
+      if (stopped && !(await row.hold(done))) throw ROW_MOVED;
+    });
+    return true;
+  } catch (error) {
+    if (error !== ROW_MOVED) throw error;
+    return false;
+  } finally {
+    letGo();
+  }
 }
 
 /** The server's clock in milliseconds, one on: a Date keeps no more, and must not fall before a change just made. */

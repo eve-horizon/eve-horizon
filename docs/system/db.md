@@ -344,9 +344,23 @@ has grown, or a load gone wrong. It does not stop someone who means to go on:
 PostgreSQL gives nothing firmer that leaves both reading and the owner's right
 to clear space in place. `eve db status` and `GET
 /admin/managed-db/instances` go on showing what is used, over the size too, so
-leave the server's disk some room to spare. A database with a size should not
-use `default_transaction_read_only` on the database for its own ends: Eve
-turns it off when there is room.
+leave the server's disk some room to spare.
+
+**An owner's own read-only default.** A database with a size should not use
+`default_transaction_read_only` on the database for its own ends: Eve turns it
+off when there is room. Without a size it is the owner's, and Eve leaves it.
+It is no freeze, though: `eve db sql --write`, migrations and restores write
+to such a database all the same.
+
+**A database left read-only** with no size, after a rollback done out of order
+say, has two ways out:
+
+- declare a size it fits in and deploy, give Eve a minute to turn the default
+  off, then take the size off again and deploy; or
+- run `ALTER DATABASE "<db_name>" RESET default_transaction_read_only` with
+  `eve db sql --write`, and restart the app, whose open connections keep the
+  old default. An older release's `--write` is refused there: use a client of
+  your own, as the owner, with the `PGOPTIONS` above.
 
 #### What a server has to give
 

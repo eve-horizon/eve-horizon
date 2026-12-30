@@ -89,4 +89,9 @@ describe.skipIf(!testDbUrl)('eve db on a database that is full (real Postgres)',
       message: expect.stringContaining('read-only'),
     });
   });
+
+  it('lets the owner take the default off', async () => {
+    await sql(`ALTER DATABASE "${database}" RESET default_transaction_read_only`, true);
+    await expect(sql('DELETE FROM notes', true, envDb(false))).resolves.toMatchObject({ row_count: expect.any(Number) });
+  });
 });

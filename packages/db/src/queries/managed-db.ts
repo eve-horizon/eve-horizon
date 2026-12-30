@@ -6,6 +6,7 @@ import {
   type ManagedDbStorageState,
 } from '@eve/shared';
 import type { Db } from '../client.js';
+import { withLockTimeout } from '../managed-db-tenant-storage.js';
 import { eventQueries } from './events.js';
 
 // ---------------------------------------------------------------------------
@@ -897,6 +898,20 @@ export function managedDbQueries(db: Db) {
         RETURNING *
       `;
       return row ?? null;
+    },
+
+    /**
+     * Hold the row as it was read, so that no deploy and no other look
+     * changes it, until `done`. False when it has moved.
+     */
+    async holdTenantStorage(tenant: ManagedDbTenant, done: Promise<void>): Promise<boolean> {
+      return new Promise((resolve, reject) => {
+        withLockTimeout(db, async (tx) => {
+          const [row] = await tx`SELECT id FROM managed_db_tenants WHERE ${storageAsRead(tx, tenant)} FOR SHARE`;
+          resolve(!!row);
+          if (row) await done;
+        }).catch(reject);
+      });
     },
 
     /**

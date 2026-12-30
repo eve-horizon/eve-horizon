@@ -236,6 +236,20 @@ describe('managedDbQueries storage', () => {
     await expect(managedDb.recordTenantStorage(mine, { usedBytes: 1, state: 'ok', writesChangedAt: null })).resolves.toBeNull();
   });
 
+  it('holds a row as it was read until it is let go, and not one that has moved', async () => {
+    const mine = await managedDb.createTenant(await wanting(10));
+    let letGo = () => {};
+    expect(await managedDb.holdTenantStorage(mine, new Promise((resolve) => { letGo = resolve; }))).toBe(true);
+    let taken = false;
+    const taking = managedDb.syncTenantStorage(mine.id, null).then(() => { taken = true; });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(taken).toBe(false);
+
+    letGo();
+    await taking;
+    expect(await managedDb.holdTenantStorage(mine, Promise.resolve())).toBe(false);
+  });
+
   it('records a time it is given to the microsecond as the one it read', async () => {
     const mine = await managedDb.createTenant(await wanting(10));
     await db`UPDATE managed_db_tenants SET storage_state = 'full', storage_writes_changed_at = '2026-12-30 10:00:00.123456+00' WHERE id = ${mine.id}`;

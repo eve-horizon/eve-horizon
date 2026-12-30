@@ -283,18 +283,19 @@ export class ManagedDbReconcilerService implements OnModuleInit, OnModuleDestroy
       const before = tenant;
       const roles = await this.managedDb.listTenantRoles(tenantId);
 
-      let moved = false;
       const reading = await holdManagedDbStorage(
         adminSql,
         { ...tenant, logins: [tenant.db_user, ...roles.map((role) => role.db_user)], settingIsEves },
-        async (usedBytes) => {
-          const claimed = await this.managedDb.claimTenantStorageFull(before, usedBytes);
-          moved = !claimed;
-          tenant = claimed ?? tenant;
-          return !moved;
+        {
+          claim: async (usedBytes) => {
+            const claimed = await this.managedDb.claimTenantStorageFull(before, usedBytes);
+            tenant = claimed ?? tenant;
+            return claimed !== null;
+          },
+          hold: (done) => this.managedDb.holdTenantStorage(tenant!, done),
         },
       );
-      if (moved) continue;
+      if (reading === 'moved') continue;
       if (!reading) return;
       settingIsEves = reading.settingIsEves;
       if (reading.ended > 0) {
@@ -1736,16 +1737,16 @@ type StorageChange = 'warning' | 'full' | 'resumed';
 
 /**
  * What a look has changed, if it is something to tell. `full` in the row
- * without a time is a database whose writes were about to be stopped: that
- * they are is news, and that it came to nothing is not.
+ * without a time is a database whose writes were about to be stopped, which
+ * nobody was told. If they were, and the look was cut short, their coming
+ * back is still news: the app was refused them meanwhile.
  */
 function storageChange(
   tenant: Pick<ManagedDbTenant, 'storage_state' | 'storage_writes_changed_at'>,
-  reading: { state: ManagedDbStorageState },
+  reading: { state: ManagedDbStorageState; wereStopped: boolean },
 ): StorageChange | null {
-  const wasStopped = tenant.storage_state === 'full' && tenant.storage_writes_changed_at !== null;
-  if (reading.state === 'full') return wasStopped ? null : 'full';
-  if (wasStopped) return 'resumed';
+  if (reading.state === 'full') return tenant.storage_writes_changed_at ? null : 'full';
+  if (reading.wereStopped) return 'resumed';
   return tenant.storage_state === 'ok' && reading.state === 'warning' ? 'warning' : null;
 }
 
