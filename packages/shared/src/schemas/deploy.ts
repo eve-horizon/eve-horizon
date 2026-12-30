@@ -18,6 +18,8 @@ export const DeploymentStatusSchema = z.object({
     desired_replicas: z.number(),
     conditions: z.array(EnvDeploymentConditionSchema),
   }).nullable().optional(),
+  /** What the deploy went on without doing. */
+  warnings: z.array(z.string()).optional(),
 });
 
 export type DeploymentStatus = z.infer<typeof DeploymentStatusSchema>;

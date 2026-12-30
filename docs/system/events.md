@@ -107,6 +107,19 @@ Payload: `env_id`, `namespace`, `deployment`, `started_at`,
 `elapsed_seconds`, `timeout_seconds`. `env_name` is set; the event is
 recorded once per roll.
 
+### Managed Database Storage Events
+
+The reconciler emits one event each time a database that declares a
+[storage size](db.md#storage-size) nears it, reaches it, or has room again:
+
+- `system.db.storage.warning` (80% used)
+- `system.db.storage.full` (new writes are stopped, reading goes on)
+- `system.db.storage.resumed` (writes are back). It may come with no `full`
+  before it, when Eve was cut short between stopping writes and saying so
+
+Payload: `tenant_id`, `service`, `storage_gb`, `used_bytes`, and `writes`
+(`on` or `stopped`). `env_name` is set.
+
 ### Runner Events
 
 Runner pods emit lifecycle events for worker coordination:

@@ -112,6 +112,20 @@ describe('DeployerService managed DB trust', () => {
     ]);
   });
 
+  it("carries what the managed database's deploy went on without doing, for the output", async () => {
+    const deployer = new DeployerService(null as any, null as any);
+    vi.spyOn(deployer as any, 'resolveManagedDbTenants').mockResolvedValue({
+      managedValues: new Map(), trustInputs: [], warnings: ['its size stays at 40Gi'],
+    });
+
+    const result = await (deployer as any).renderManifest({
+      manifestYaml: buildManifest({ web: { image: 'nginx:1.27', ports: ['3000'] } }),
+      ...baseParams,
+    });
+
+    expect(result.warnings).toEqual(['its size stays at 40Gi']);
+  });
+
   it('injects trust volumes, mounts, and env vars into rendered deployments', async () => {
     const deployer = new DeployerService(null as any, null as any);
     vi.spyOn(deployer as any, 'resolveManagedDbTenants').mockResolvedValue({

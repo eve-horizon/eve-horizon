@@ -278,7 +278,7 @@ describe('ManagedDbReconcilerService schema-owner roles', () => {
   it('gives the schema again on every run, and changes nothing when the role holds it', async () => {
     tenantDb(GOTRUE);
     const { service, managedDb } = createService(
-      buildTenant({ status: 'modifying', desired_class: 'db.p2', desired_roles: [gotrueDeclared] }),
+      buildTenant({ status: 'modifying', desired_roles: [gotrueDeclared] }),
       { listTenantRoles: vi.fn().mockResolvedValue([provisionedRole('gotrue', 'owner', 'auth')]) },
     );
     wireConnections(service);

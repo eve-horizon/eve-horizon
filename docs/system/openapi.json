@@ -35625,6 +35625,12 @@
                     ],
                     "additionalProperties": false,
                     "nullable": true
+                  },
+                  "warnings": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
                   }
                 },
                 "required": [

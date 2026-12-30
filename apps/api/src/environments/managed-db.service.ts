@@ -8,6 +8,9 @@ import {
   generateManagedDbUser,
   isValidManagedDbClass,
   getManagedDbLimits,
+  managedDbServerStorageGb,
+  selectInstanceForScale,
+  type ManagedDbStorageState,
 } from '@eve/shared';
 
 @Injectable()
@@ -91,6 +94,19 @@ export class ManagedDbService {
       return { message: 'Already at requested class', tenant_id: tenant.id };
     }
 
+    const instance = await this.managedDb.findInstanceById(tenant.instance_id);
+    if (!instance) {
+      throw new NotFoundException(`Backing instance ${tenant.instance_id} not found`);
+    }
+    const target = selectInstanceForScale({
+      dbClass: desiredClass,
+      current: instance,
+      instances: await this.managedDb.listActiveInstancesWithCounts(),
+    });
+    if ('refused' in target) {
+      throw new BadRequestException(`Cannot scale from ${tenant.class} to ${desiredClass}: ${target.refused}`);
+    }
+
     const token = crypto.randomUUID();
     const locked = await this.managedDb.acquireOperationLock(tenant.id, token);
     if (!locked) {
@@ -158,7 +174,11 @@ export class ManagedDbService {
   // -----------------------------------------------------------------------
 
   async listInstances() {
-    const instances = await this.managedDb.listInstances();
+    const [instances, loads] = await Promise.all([
+      this.managedDb.listInstances(),
+      this.managedDb.listActiveInstancesWithCounts(),
+    ]);
+    const committed = new Map(loads.map((load) => [load.id, Number(load.storage_committed_bytes)]));
     return instances.map(i => ({
       id: i.id,
       provider: i.provider,
@@ -168,6 +188,10 @@ export class ManagedDbService {
       engine_version: i.engine_version,
       instance_class: i.instance_class,
       status: i.status,
+      // What the instance's server has to give to databases (null: its operator has not
+      // said), and what they take of it already, those of its other instances included.
+      storage_gb: managedDbServerStorageGb(i.capacity_json),
+      storage_committed_bytes: committed.get(i.id) ?? null,
       created_at: i.created_at.toISOString(),
       updated_at: i.updated_at.toISOString(),
     }));
@@ -258,6 +282,11 @@ export class ManagedDbService {
     status: string;
     last_error_code: string | null;
     last_error_message: string | null;
+    storage_gb: number | null;
+    storage_used_bytes: string | null;
+    storage_measured_at: Date | null;
+    storage_state: ManagedDbStorageState;
+    storage_writes_changed_at?: Date | null;
     desired_extensions: string[];
     enabled_extensions: string[];
     desired_roles?: ManagedDbDesiredRole[];
@@ -281,6 +310,12 @@ export class ManagedDbService {
       status: tenant.status,
       last_error_code: tenant.last_error_code,
       last_error_message: tenant.last_error_message,
+      // The declared size, and what the database held when last measured.
+      storage_gb: tenant.storage_gb ?? null,
+      storage_used_bytes: tenant.storage_used_bytes == null ? null : Number(tenant.storage_used_bytes),
+      storage_measured_at: tenant.storage_measured_at?.toISOString() ?? null,
+      // Full, with its writes about to be stopped and not stopped yet: say no more than is so.
+      storage_state: tenant.storage_state === 'full' && !tenant.storage_writes_changed_at ? 'warning' : tenant.storage_state,
       declared_extensions: tenant.desired_extensions ?? [],
       enabled_extensions: tenant.enabled_extensions ?? [],
       installed_extensions: extensions?.installed_extensions,

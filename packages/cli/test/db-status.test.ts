@@ -82,6 +82,33 @@ describe('db status', () => {
     );
   });
 
+  it.each([
+    [
+      'a size with room',
+      { storage_gb: 40, storage_used_bytes: 12.5 * 1024 ** 3, storage_state: 'ok' },
+      'Storage:     12.5 Gi used of 40 Gi (31%)',
+    ],
+    [
+      'a size nearly reached',
+      { storage_gb: 40, storage_used_bytes: 34 * 1024 ** 3, storage_state: 'warning' },
+      'Storage:     34 Gi used of 40 Gi (85%). Nearly full: new writes stop at 100%',
+    ],
+    [
+      'a full database',
+      { storage_gb: 40, storage_used_bytes: 40.1 * 1024 ** 3, storage_state: 'full' },
+      'Storage:     40.1 Gi used of 40 Gi (100%). FULL: new writes are stopped, reading goes on.',
+    ],
+    ['no size', { storage_gb: null, storage_used_bytes: 9 * 1024 ** 2, storage_state: 'ok' }, 'Storage:     9 Mi used, no size declared'],
+    ['a new database', { storage_gb: 5, storage_used_bytes: null, storage_state: 'ok' }, 'Storage:     5 Gi, not measured yet'],
+  ])('prints storage: %s', async (_what, storage, line) => {
+    vi.mocked(requestJson).mockResolvedValueOnce({ ...baseTenant, ...storage });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await handleDb('status', [], { env: 'staging' }, context as never);
+
+    expect(log.mock.calls.map((call) => String(call[0])).join('\n')).toContain(line);
+  });
+
   it('prints (none) when the tenant has no roles', async () => {
     vi.mocked(requestJson).mockResolvedValueOnce({ ...baseTenant, declared_roles: [], roles: [] });
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);

@@ -323,6 +323,7 @@ export interface ManagedDbServiceConfig {
   class: string;
   engine: 'postgres';
   engine_version?: string;
+  storage?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -393,6 +394,7 @@ export function generateManagedDbRoleUser(dbUser: string, roleName: string): str
 export * from './connection.js';
 export * from './roles.js';
 export * from './placement.js';
+export * from './storage.js';
 export * from './snapshot-storage.js';
 export * from './snapshot-executor.js';
 export * from './trust/index.js';

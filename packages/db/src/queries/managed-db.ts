@@ -1,5 +1,13 @@
-import { MANAGED_DB_SCHEMA_OWNER_GRANTS } from '@eve/shared';
+import {
+  BYTES_PER_GB,
+  MANAGED_DB_SCHEMA_OWNER_GRANTS,
+  formatManagedDbStorage,
+  managedDbServerStorageGb,
+  type ManagedDbStorageState,
+} from '@eve/shared';
 import type { Db } from '../client.js';
+import { withLockTimeout } from '../managed-db-tenant-storage.js';
+import { eventQueries } from './events.js';
 
 // ---------------------------------------------------------------------------
 // Instance types
@@ -21,6 +29,20 @@ export interface ManagedDbInstance {
   last_error_message: string | null;
   created_at: Date;
   updated_at: Date;
+}
+
+/** An available instance as placement sees it. */
+export interface ManagedDbInstanceLoad {
+  id: string;
+  status: string;
+  instance_class: string;
+  capacity_json: Record<string, unknown> | null;
+  provider: string;
+  host: string;
+  port: number;
+  tenant_count: number;
+  /** What every database on the instance's server takes, in bytes (a sum, so text). */
+  storage_committed_bytes: string;
 }
 
 export interface CreateManagedDbInstanceInput {
@@ -79,6 +101,14 @@ export interface ManagedDbTenant {
   snapshot_on_delete: boolean | null;
   snapshot_on_reset: boolean | null;
   last_snapshot_at: Date | null;
+  /** The declared size in GB; null when the manifest gives none. */
+  storage_gb: number | null;
+  /** What the reconciler last measured (a BIGINT, so text), and when against the present size. */
+  storage_used_bytes: string | null;
+  storage_measured_at: Date | null;
+  storage_state: ManagedDbStorageState;
+  /** The server's time when writes were last stopped or let back; null once no older session is left. */
+  storage_writes_changed_at: Date | null;
 }
 
 export interface CreateManagedDbTenantInput {
@@ -93,7 +123,12 @@ export interface CreateManagedDbTenantInput {
   class: string;
   desired_extensions?: string[];
   desired_roles?: ManagedDbDesiredRole[];
+  /** The declared size in GB; refused (ManagedDbStorageError) when the server has less free. */
+  storage_gb?: number | null;
 }
+
+/** A declared size that cannot be given: the server has no room for it, or the database holds more. */
+export class ManagedDbStorageError extends Error {}
 
 /**
  * A provisioned tenant role login with its stored credential. A
@@ -130,6 +165,81 @@ export interface UpsertManagedDbTenantRoleInput {
 
 /** The statuses a deleted tenant (deleted_at set) may still move to. */
 const MANAGED_DB_STATUSES_ONCE_DELETED: readonly string[] = ['deleting', 'deleted', 'failed'];
+
+/** A piece of a query, such as a column name, in place of a value. */
+type PendingFragment = ReturnType<Db>;
+
+/**
+ * What the databases on a server take of the room it has to give: each its
+ * size, or what it holds when that is more or it has no size. A database
+ * being torn down counts until it is gone.
+ */
+function committedStorage(
+  db: Db,
+  server: { host: string | PendingFragment; port: number | PendingFragment },
+  exceptTenantId: string | null = null,
+) {
+  return db`
+    (SELECT COALESCE(SUM(GREATEST(COALESCE(st.storage_gb, 0) * ${BYTES_PER_GB}::bigint, COALESCE(st.storage_used_bytes, 0))), 0)
+     FROM managed_db_tenants st
+     JOIN managed_db_instances si ON si.id = st.instance_id
+     WHERE si.host = ${server.host} AND si.port = ${server.port}
+       AND st.status <> 'deleted'
+       AND st.id IS DISTINCT FROM ${exceptTenantId}::text)::text
+  `;
+}
+
+/** Whether a tenant's row still says of its storage what `tenant` does: the size, the state and when it changed. */
+function storageAsRead(
+  db: Db,
+  tenant: Pick<ManagedDbTenant, 'id' | 'storage_gb' | 'storage_state' | 'storage_writes_changed_at'>,
+) {
+  // In milliseconds, which is all a Date keeps of a time.
+  return db`
+    id = ${tenant.id}
+    AND deleted_at IS NULL
+    AND storage_gb IS NOT DISTINCT FROM ${tenant.storage_gb}::int
+    AND storage_state = ${tenant.storage_state}
+    AND date_trunc('milliseconds', storage_writes_changed_at) IS NOT DISTINCT FROM ${tenant.storage_writes_changed_at}::timestamptz
+  `;
+}
+
+/**
+ * Refuse a size the instance's server has no room for. The server's rows are
+ * locked first (it has one for each class it offers), so two deploys cannot
+ * both take the last of it. An operator who has not said what the server has
+ * to give refuses nothing.
+ */
+async function assertStorageFits(
+  tx: Db,
+  input: { instanceId: string; tenantId: string | null; storageGb: number; serviceName: string },
+): Promise<void> {
+  const rows = await tx<ManagedDbInstance[]>`
+    SELECT s.* FROM managed_db_instances s
+    JOIN managed_db_instances i ON i.host = s.host AND i.port = s.port
+    WHERE i.id = ${input.instanceId}
+    ORDER BY s.id
+    FOR NO KEY UPDATE OF s
+  `;
+  const instance = rows.find((row) => row.id === input.instanceId);
+  const givenGb = managedDbServerStorageGb(instance?.capacity_json);
+  if (!instance || givenGb === null) return;
+  const [row] = await tx<{ committed: string }[]>`
+    SELECT ${committedStorage(tx, instance, input.tenantId)} AS committed
+  `;
+  const free = Math.max(0, givenGb * BYTES_PER_GB - Number(row.committed));
+  if (input.storageGb * BYTES_PER_GB <= free) return;
+  throw new ManagedDbStorageError(managedDbNoRoomError(input.serviceName, input.storageGb, free, givenGb));
+}
+
+/** Why a size does not fit, and what would. */
+export function managedDbNoRoomError(serviceName: string, storageGb: number, freeBytes: number, givenGb: number): string {
+  return (
+    `Managed DB for service "${serviceName}" asks for ${storageGb}Gi of storage, and its server has ` +
+    `${formatManagedDbStorage(freeBytes)} free of the ${givenGb} Gi it has to give. Nothing was changed. ` +
+    `Declare a smaller size (x-eve.managed.storage), or ask the platform's operator for more room.`
+  );
+}
 
 export function managedDbQueries(db: Db) {
   return {
@@ -212,17 +322,36 @@ export function managedDbQueries(db: Db) {
     // -----------------------------------------------------------------------
 
     async createTenant(input: CreateManagedDbTenantInput): Promise<ManagedDbTenant> {
+      const storageGb = input.storage_gb ?? null;
+      if (storageGb !== null) {
+        return db.begin(async (rawTx) => {
+          const tx = rawTx as unknown as Db;
+          await assertStorageFits(tx, {
+            instanceId: input.instance_id,
+            tenantId: null,
+            storageGb,
+            serviceName: input.service_name,
+          });
+          return managedDbQueries(tx).insertTenant(input);
+        }) as Promise<ManagedDbTenant>;
+      }
+      return this.insertTenant(input);
+    },
+
+    /** The insert behind createTenant, which first makes sure a declared size fits. */
+    async insertTenant(input: CreateManagedDbTenantInput): Promise<ManagedDbTenant> {
+      const storageGb = input.storage_gb ?? null;
       const desiredExtensions = input.desired_extensions ?? [];
       const desiredRoles = db.json((input.desired_roles ?? []) as never);
       const [row] = await db<ManagedDbTenant[]>`
         INSERT INTO managed_db_tenants (
           id, org_id, project_id, env_id, service_name,
-          instance_id, db_name, db_user, class, desired_extensions, desired_roles
+          instance_id, db_name, db_user, class, desired_extensions, desired_roles, storage_gb
         )
         VALUES (
           ${input.id}, ${input.org_id}, ${input.project_id}, ${input.env_id}, ${input.service_name},
           ${input.instance_id}, ${input.db_name}, ${input.db_user}, ${input.class}, ${desiredExtensions}::text[],
-          ${desiredRoles}
+          ${desiredRoles}, ${storageGb}
         )
         ON CONFLICT (env_id, service_name) DO NOTHING
         RETURNING *
@@ -261,6 +390,11 @@ export function managedDbQueries(db: Db) {
                 last_error_message = NULL,
                 ready_at = NULL,
                 deleted_at = NULL,
+                storage_gb = ${storageGb},
+                storage_used_bytes = NULL,
+                storage_measured_at = NULL,
+                storage_state = 'ok',
+                storage_writes_changed_at = NULL,
                 updated_at = NOW()
             WHERE id = ${existing.id} AND status = 'deleted' AND deleted_at IS NOT NULL
             RETURNING *
@@ -437,6 +571,8 @@ export function managedDbQueries(db: Db) {
         error?: { code: string; message: string } | null;
         setReady?: boolean;
         desiredClass?: string | null;
+        /** The class a scale reached, and the instance that offers it. */
+        scaledTo?: { class: string; instanceId: string };
       },
     ): Promise<ManagedDbTenant | null> {
       const providerTenantId = opts?.providerTenantId ?? undefined;
@@ -456,6 +592,7 @@ export function managedDbQueries(db: Db) {
             ${credentialSecretRef !== undefined ? db`credential_secret_ref = ${credentialSecretRef},` : db``}
             ${readyAt !== undefined ? db`ready_at = ${readyAt},` : db``}
             ${opts?.desiredClass !== undefined ? db`desired_class = ${opts.desiredClass},` : db``}
+            ${opts?.scaledTo ? db`class = ${opts.scaledTo.class}, instance_id = ${opts.scaledTo.instanceId},` : db``}
             updated_at = NOW()
         WHERE id = ${tenantId}
           AND operation_token = ${token}
@@ -527,6 +664,12 @@ export function managedDbQueries(db: Db) {
         UPDATE managed_db_tenants
         SET status = 'deleted',
             operation_token = NULL,
+            -- Its row may be used again, also by a release that knows no sizes.
+            storage_gb = NULL,
+            storage_used_bytes = NULL,
+            storage_measured_at = NULL,
+            storage_state = 'ok',
+            storage_writes_changed_at = NULL,
             updated_at = NOW()
         WHERE id = ${tenantId} AND deleted_at IS NOT NULL
         RETURNING id
@@ -589,27 +732,13 @@ export function managedDbQueries(db: Db) {
 
     /**
      * List available instances with their active tenant counts in a single
-     * query. Used by the placement service to score and select instances.
+     * query, and what is taken of the server's storage. Used by placement to
+     * score and select instances.
      */
-    async listActiveInstancesWithCounts(): Promise<
-      Array<{
-        id: string;
-        status: string;
-        instance_class: string;
-        capacity_json: Record<string, unknown> | null;
-        tenant_count: number;
-      }>
-    > {
-      return db<
-        Array<{
-          id: string;
-          status: string;
-          instance_class: string;
-          capacity_json: Record<string, unknown> | null;
-          tenant_count: number;
-        }>
-      >`
-        SELECT i.id, i.status, i.instance_class, i.capacity_json,
+    async listActiveInstancesWithCounts(): Promise<ManagedDbInstanceLoad[]> {
+      return db<ManagedDbInstanceLoad[]>`
+        SELECT i.id, i.status, i.instance_class, i.capacity_json, i.provider, i.host, i.port,
+               ${committedStorage(db, { host: db`i.host`, port: db`i.port` })} AS storage_committed_bytes,
                COALESCE(
                  (SELECT COUNT(*)::int FROM managed_db_tenants t
                   WHERE t.instance_id = i.id
@@ -691,6 +820,125 @@ export function managedDbQueries(db: Db) {
         RETURNING *
       `;
       return row ?? null;
+    },
+
+    /**
+     * Keep the size the manifest declares; null takes it off. The tenant as
+     * it then stands is returned, and its size is not always the one asked
+     * for: a smaller one the database has outgrown is left for a later
+     * deploy, so that an app can go back to an earlier release. A first size,
+     * or a larger one, must be more than the database holds (it would stop
+     * writes at once) and fit on its server, or this throws
+     * ManagedDbStorageError and changes nothing. The size it already has is
+     * never refused, whatever became of the server since.
+     * storage_measured_at is cleared, so the next measurement judges the
+     * database afresh.
+     */
+    async syncTenantStorage(tenantId: string, storageGb: number | null): Promise<ManagedDbTenant | null> {
+      return db.begin(async (rawTx) => {
+        const tx = rawTx as unknown as Db;
+        const [tenant] = await tx<ManagedDbTenant[]>`
+          SELECT * FROM managed_db_tenants WHERE id = ${tenantId} FOR UPDATE
+        `;
+        if (!tenant || tenant.storage_gb === storageGb) return tenant ?? null;
+        if (storageGb !== null) {
+          const used = tenant.storage_used_bytes === null ? null : Number(tenant.storage_used_bytes);
+          const unmeasured = used === null && tenant.provider_tenant_id !== null;
+          const outgrown = used !== null && used >= storageGb * BYTES_PER_GB;
+          const smaller = tenant.storage_gb !== null && storageGb < tenant.storage_gb;
+          if (smaller && (unmeasured || outgrown)) return tenant;
+          if (unmeasured && tenant.storage_gb === null) {
+            throw new ManagedDbStorageError(
+              `Managed DB for service "${tenant.service_name}" has not been measured yet, so Eve cannot tell whether ` +
+              `it fits in ${storageGb}Gi. Nothing was changed. Deploy again in a minute.`,
+            );
+          }
+          if (outgrown) {
+            throw new ManagedDbStorageError(
+              `Managed DB for service "${tenant.service_name}" holds ${formatManagedDbStorage(used)}, so a size of ` +
+              `${storageGb}Gi would stop its writes at once. Nothing was changed. Declare more than it holds ` +
+              '(x-eve.managed.storage), or clear space first.',
+            );
+          }
+          if (!smaller) {
+            await assertStorageFits(tx, {
+              instanceId: tenant.instance_id,
+              tenantId,
+              storageGb,
+              serviceName: tenant.service_name,
+            });
+          }
+        }
+        const [row] = await tx<ManagedDbTenant[]>`
+          UPDATE managed_db_tenants
+          SET storage_gb = ${storageGb},
+              storage_measured_at = NULL,
+              updated_at = NOW()
+          WHERE id = ${tenantId}
+          RETURNING *
+        `;
+        return row ?? null;
+      }) as Promise<ManagedDbTenant | null>;
+    },
+
+    /**
+     * Say in the row that the database is full, before its writes are
+     * stopped on its server: whatever becomes of the look that stops them,
+     * the row then says there is something of Eve's to lift. `full` without
+     * storage_writes_changed_at is just this, and not yet told to anyone.
+     * Null when the row has moved since it was read.
+     */
+    async claimTenantStorageFull(tenant: ManagedDbTenant, usedBytes: number): Promise<ManagedDbTenant | null> {
+      const [row] = await db<ManagedDbTenant[]>`
+        UPDATE managed_db_tenants
+        SET storage_state = 'full',
+            storage_used_bytes = ${usedBytes},
+            storage_writes_changed_at = NULL
+        WHERE ${storageAsRead(db, tenant)}
+        RETURNING *
+      `;
+      return row ?? null;
+    },
+
+    /**
+     * Hold the row as it was read, so that no deploy and no other look
+     * changes it, until `done`. False when it has moved.
+     */
+    async holdTenantStorage(tenant: ManagedDbTenant, done: Promise<void>): Promise<boolean> {
+      return new Promise((resolve, reject) => {
+        withLockTimeout(db, async (tx) => {
+          const [row] = await tx`SELECT id FROM managed_db_tenants WHERE ${storageAsRead(tx, tenant)} FOR SHARE`;
+          resolve(!!row);
+          if (row) await done;
+        }).catch(reject);
+      });
+    },
+
+    /**
+     * What the reconciler measured and did, and in the same transaction the
+     * event that tells of it, so each change is told once. `updated_at` is
+     * left alone: it is the age of an operation's lock. Null, and nothing
+     * told, when the row has moved since it was read or the tenant is gone.
+     */
+    async recordTenantStorage(
+      tenant: ManagedDbTenant,
+      reading: { usedBytes: number; state: ManagedDbStorageState; writesChangedAt: Date | null },
+      event: Parameters<ReturnType<typeof eventQueries>['create']>[0] | null = null,
+    ): Promise<ManagedDbTenant | null> {
+      return db.begin(async (rawTx) => {
+        const tx = rawTx as unknown as Db;
+        const [row] = await tx<ManagedDbTenant[]>`
+          UPDATE managed_db_tenants
+          SET storage_used_bytes = ${reading.usedBytes},
+              storage_measured_at = NOW(),
+              storage_state = ${reading.state},
+              storage_writes_changed_at = ${reading.writesChangedAt}
+          WHERE ${storageAsRead(tx, tenant)}
+          RETURNING *
+        `;
+        if (row && event) await eventQueries(tx).create(event);
+        return row ?? null;
+      }) as Promise<ManagedDbTenant | null>;
     },
 
     async syncTenantDesiredExtensions(

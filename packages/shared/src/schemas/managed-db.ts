@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { managedDbServerStorageProblem } from '../managed-db/storage.js';
 
 export const ManagedDbTenantStatusSchema = z.enum([
   'provisioning',
@@ -39,6 +40,10 @@ export const ManagedDbTenantResponseSchema = z.object({
   status: ManagedDbTenantStatusSchema,
   last_error_code: z.string().nullable(),
   last_error_message: z.string().nullable(),
+  storage_gb: z.number().int().nullable(),
+  storage_used_bytes: z.number().nullable(),
+  storage_measured_at: z.string().nullable(),
+  storage_state: z.enum(['ok', 'warning', 'full']),
   declared_extensions: z.array(z.string()),
   enabled_extensions: z.array(z.string()),
   installed_extensions: z.array(ManagedDbInstalledExtensionSchema).optional(),
@@ -58,6 +63,8 @@ export const ManagedDbInstanceResponseSchema = z.object({
   engine_version: z.string(),
   instance_class: z.string(),
   status: ManagedDbInstanceStatusSchema,
+  storage_gb: z.number().nullable().optional(),
+  storage_committed_bytes: z.number().nullable().optional(),
   created_at: z.string(),
   updated_at: z.string(),
 });
@@ -73,7 +80,10 @@ export const RegisterManagedDbInstanceRequestSchema = z.object({
   host: z.string().min(1),
   port: z.number().int().default(5432),
   instance_class: z.string().min(1),
-  capacity_json: z.record(z.unknown()).optional(),
+  capacity_json: z.record(z.unknown()).superRefine((capacity, ctx) => {
+    const problem = managedDbServerStorageProblem(capacity);
+    if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['storage_gb'], message: problem });
+  }).optional(),
 });
 
 export type RegisterManagedDbInstanceRequest = z.infer<typeof RegisterManagedDbInstanceRequestSchema>;

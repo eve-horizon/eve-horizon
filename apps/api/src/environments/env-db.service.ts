@@ -24,6 +24,7 @@ import {
   quotePostgresIdentifier,
   isManagedDbRoleGrants,
   buildManagedDbRoleGrantSql,
+  MANAGED_DB_EVE_SESSION,
 } from '@eve/shared';
 import * as crypto from 'crypto';
 import * as yaml from 'yaml';
@@ -60,6 +61,8 @@ type EnvDbConfig = {
   onPlatformServer?: boolean;
   /** The parsed, checked target the client is built from (never the raw URL). */
   target?: ConnectionTarget;
+  /** An Eve-managed database, which may be read-only by default because it is full. */
+  managed?: boolean;
 };
 
 /**
@@ -772,7 +775,7 @@ export class EnvDbService {
               // credential_secret_ref stores the connection URL encrypted via secrets framework
               const connectionUrl = await this.interpolateSecrets(tenant.credential_secret_ref, projectId);
               return {
-                config: { url: connectionUrl, schema: null },
+                config: { url: connectionUrl, schema: null, managed: true },
                 schemaFilter: null,
                 orgId: project.org_id,
                 managedTenant: { id: tenant.id, db_user: tenant.db_user },
@@ -981,6 +984,14 @@ export class EnvDbService {
         const transaction = tx as unknown as DbClient;
         if (!allowWrite) {
           await transaction.unsafe('SET TRANSACTION READ ONLY');
+        } else if (config.managed) {
+          // A database at its storage size is read-only by default. What is
+          // run here on purpose still writes: it is how space is cleared, and
+          // how a migration goes on. The name keeps the session from being
+          // ended if the database fills while it runs.
+          await transaction.unsafe(
+            `SET TRANSACTION READ WRITE; SET LOCAL application_name = '${MANAGED_DB_EVE_SESSION}'`,
+          );
         }
 
         if (config.schema && !options?.allowMissingSchema) {

@@ -331,6 +331,9 @@ export class PipelineRunnerService {
       imageTag: context.image_tag,
     });
     const timeout = this.resolveTimeout(action, 180);
+    for (const message of deployStatus.warnings ?? []) {
+      await this.appendLog(stepId, 'warning', { message, timestamp: new Date().toISOString() });
+    }
 
     await this.appendLog(stepId, 'status', {
       message: `Deployment started; waiting up to ${timeout}s for readiness`,

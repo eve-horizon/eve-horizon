@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
 import * as crypto from 'crypto';
-import { managedDbQueries } from '@eve/db';
+import { managedDbNoRoomError, managedDbQueries, type ManagedDbTenant } from '@eve/db';
 import {
   type ManagedDbTrustInput,
   type Manifest,
@@ -11,6 +11,10 @@ import {
   generateManagedDbUser,
   generateManagedDbTenantId,
   selectBestInstance,
+  managedDbFreeStorage,
+  managedDbServerStorageGb,
+  formatManagedDbStorage,
+  parseManagedDbStorage,
   resolveBackupConfig,
   resolveManagedDbTrustBundle,
   normalizeManagedDbExtensions,
@@ -28,6 +32,8 @@ import { K8sService } from './k8s.service';
 export interface ResolvedManagedDbContext {
   managedValues: Map<string, string>;
   trustInputs: ManagedDbTrustInput[];
+  /** What the deploy went on without doing, for its output. */
+  warnings: string[];
 }
 
 export interface ManagedDbTrustContext {
@@ -42,6 +48,19 @@ const MANAGED_DB_TRUST_CONFIG_MAP_NAME = 'eve-db-trust';
 const MANAGED_DB_TRUST_VOLUME_NAME = 'eve-db-trust';
 const MANAGED_DB_TRUST_MOUNT_PATH = '/etc/eve/trust';
 const MANAGED_DB_TRUST_BUNDLE_PATH = `${MANAGED_DB_TRUST_MOUNT_PATH}/ca-bundle.pem`;
+
+/** Why a service cannot have the environment's managed database: another holds it. */
+function managedDbHeldError(serviceName: string, holder: ManagedDbTenant, envId: string): string {
+  const refused = `Eve cannot make a managed DB for service "${serviceName}": `;
+  if (holder.env_id !== envId) return `${refused}its database's name is taken. Nothing was changed.`;
+  if (holder.deleted_at) {
+    return `${refused}the environment's database (service "${holder.service_name}") is still being deleted. ` +
+      'Nothing was changed. Deploy again once it is gone.';
+  }
+  return `${refused}the environment has one already, as service "${holder.service_name}", and Eve gives it one. ` +
+    `Nothing was changed. Name the service "${holder.service_name}" in the manifest, or destroy that database first ` +
+    '(eve db destroy).';
+}
 
 /**
  * ManagedDbProvisioner - Resolves managed DB tenants for manifest services and
@@ -70,10 +89,11 @@ export class ManagedDbProvisioner {
   }): Promise<ResolvedManagedDbContext> {
     const managedValues = new Map<string, string>();
     const trustInputs: ManagedDbTrustInput[] = [];
+    const warnings: string[] = [];
     const managedServices = getManagedDbServices(params.manifest);
 
     if (Object.keys(managedServices).length === 0) {
-      return { managedValues, trustInputs };
+      return { managedValues, trustInputs, warnings };
     }
     // A tenant's database and login are named after its environment, so a
     // second service would get the first one's (the reconciler refuses it
@@ -91,9 +111,19 @@ export class ManagedDbProvisioner {
       const dbClass = config?.class ?? 'db.p1';
       const desiredExtensions = normalizeManagedDbExtensions(config?.extensions ?? []);
       const desiredRoles = normalizeManagedDbRoles(config?.roles ?? []);
+      const storageGb = parseManagedDbStorage(config?.storage);
+      const dbName = generateManagedDbName(params.orgSlug, params.projectSlug, params.envName, params.envId);
+      const dbUser = generateManagedDbUser(params.orgSlug, params.projectSlug, params.envName, params.envId);
 
       // Check for existing tenant
       let tenant = await this.managedDb.findTenantByEnv(params.envId, serviceName);
+
+      // One that has no database yet would be given another's, when the
+      // service was renamed say. Its row must not be made, nor take a size.
+      if (!tenant || tenant.provider_tenant_id === null) {
+        const [holder] = await this.managedDb.listOtherTenantsHoldingNames(tenant?.id ?? '', { dbName, login: dbUser });
+        if (holder) throw new Error(managedDbHeldError(serviceName, holder, params.envId));
+      }
 
       // Eve installs an extension PostgreSQL does not mark trusted only into
       // a database its project has never had (untrustedManagedDbExtensionError).
@@ -108,6 +138,27 @@ export class ManagedDbProvisioner {
             `Managed DB for service "${serviceName}" is already in use, so Eve will not add ${added.join(', ')}: ` +
             untrustedManagedDbExtensionError(added[0]),
           );
+        }
+      }
+
+      // A size that cannot be given is refused here, before anything of the
+      // tenant changes. A smaller one it has outgrown is not taken, and the
+      // deploy goes on, so that an app can go back to an earlier release. One
+      // raised on a full database lets writes back before the deploy goes on.
+      let writesReturning = false;
+      if (tenant && (tenant.storage_gb ?? null) !== storageGb) {
+        const wasFull = tenant.storage_state === 'full';
+        tenant = (await this.managedDb.syncTenantStorage(tenant.id, storageGb)) ?? tenant;
+        const kept = tenant.storage_gb ?? null;
+        writesReturning = wasFull && kept === storageGb;
+        if (kept !== storageGb) {
+          const used = tenant.storage_used_bytes == null
+            ? 'has not been measured yet'
+            : `holds ${formatManagedDbStorage(Number(tenant.storage_used_bytes))}`;
+          const warning = `Managed DB for service "${serviceName}" ${used}, so its size stays at ${kept}Gi and not the ` +
+            `${storageGb}Gi the manifest declares (x-eve.managed.storage). A deploy once there is less in it lowers it.`;
+          this.logger.warn(warning);
+          warnings.push(warning);
         }
       }
 
@@ -146,9 +197,21 @@ export class ManagedDbProvisioner {
           dbClass,
           instances: instancesWithCounts,
           tenantCounts,
+          storageGb,
         });
 
         if (!placement) {
+          const roomiest = storageGb === null ? undefined : instancesWithCounts
+            .filter((instance) => selectBestInstance({ dbClass, instances: [instance], tenantCounts }) !== null)
+            .sort((a, b) => (managedDbFreeStorage(b) ?? 0) - (managedDbFreeStorage(a) ?? 0))[0];
+          if (roomiest && storageGb !== null) {
+            throw new Error(managedDbNoRoomError(
+              serviceName,
+              storageGb,
+              managedDbFreeStorage(roomiest) ?? 0,
+              managedDbServerStorageGb(roomiest.capacity_json) ?? 0,
+            ));
+          }
           throw new Error(
             `No available managed DB instance for class "${dbClass}". ` +
             `Ensure a local or cloud instance is registered and available.`,
@@ -156,9 +219,6 @@ export class ManagedDbProvisioner {
         }
 
         // Create tenant record
-        const dbName = generateManagedDbName(params.orgSlug, params.projectSlug, params.envName, params.envId);
-        const dbUser = generateManagedDbUser(params.orgSlug, params.projectSlug, params.envName, params.envId);
-
         tenant = await this.managedDb.createTenant({
           id: generateManagedDbTenantId(),
           org_id: params.orgId,
@@ -171,6 +231,7 @@ export class ManagedDbProvisioner {
           class: dbClass,
           desired_extensions: desiredExtensions,
           desired_roles: desiredRoles,
+          storage_gb: storageGb,
         });
 
         this.logger.log(
@@ -189,7 +250,7 @@ export class ManagedDbProvisioner {
       const pendingRoleChanges = tenant.status === 'ready'
         ? hasManagedDbRoleChanges(diffManagedDbRoles(desiredRoles, await this.managedDb.listTenantRoles(tenant.id)))
         : false;
-      if ((missingExtensions.length > 0 || pendingRoleChanges) && tenant.status === 'ready') {
+      if ((missingExtensions.length > 0 || pendingRoleChanges || writesReturning) && tenant.status === 'ready') {
         const token = crypto.randomUUID();
         const locked = await this.managedDb.acquireOperationLock(tenant.id, token);
         if (locked) {
@@ -199,7 +260,8 @@ export class ManagedDbProvisioner {
           this.logger.log(
             `Requested managed DB reconcile for tenant ${tenant.id}` +
             (missingExtensions.length > 0 ? ` (extensions: ${missingExtensions.join(', ')})` : '') +
-            (pendingRoleChanges ? ' (roles changed)' : ''),
+            (pendingRoleChanges ? ' (roles changed)' : '') +
+            (writesReturning ? ' (storage size changed on a full database)' : ''),
           );
         } else {
           this.logger.warn(
@@ -291,6 +353,8 @@ export class ManagedDbProvisioner {
         });
       }
       managedValues.set(`${serviceName}.extensions`, desiredExtensions.join(','));
+      // The size it is held to. Empty when there is none, so an app reads "none" and not the placeholder's text.
+      managedValues.set(`${serviceName}.storage_gb`, tenant.storage_gb == null ? '' : String(tenant.storage_gb));
 
       // ${managed.<serviceName>.roles.<name>.url|username|password}
       for (const role of provisionedRoles) {
@@ -301,7 +365,7 @@ export class ManagedDbProvisioner {
       }
     }
 
-    return { managedValues, trustInputs };
+    return { managedValues, trustInputs, warnings };
   }
 
   /**

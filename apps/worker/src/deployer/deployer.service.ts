@@ -206,6 +206,8 @@ export interface DeploymentStatus {
   message?: string;
   /** K8s namespace for this environment */
   namespace?: string;
+  /** What the deploy went on without doing. */
+  warnings?: string[];
   /** Detailed status from K8s */
   k8sStatus?: {
     /** Every Deployment has rolled out: its new pods serve and no old pod is left. */
@@ -257,6 +259,8 @@ interface RenderManifestResult {
   serviceSecrets?: string[];
   /** Under the strict pod security profile, the level every pod meets. */
   podSecurityLevel?: PodSecurityLevel;
+  /** For the deploy's output. */
+  warnings?: string[];
 }
 
 type ServiceStorageConfig = {
@@ -642,6 +646,7 @@ export class DeployerService {
         message: `Deployment ${k8sStatus.ready ? 'completed' : 'in progress'}`,
         namespace,
         k8sStatus,
+        ...(renderResult.warnings ? { warnings: renderResult.warnings } : {}),
       };
     } catch (error) {
       if (newlyBoundAliases.size > 0) {
@@ -1803,6 +1808,7 @@ export class DeployerService {
       privateServiceIngresses,
       serviceSecrets,
       ...(podSecurity === 'strict' ? { podSecurityLevel } : {}),
+      ...(managedDbContext.warnings?.length ? { warnings: managedDbContext.warnings } : {}),
     };
   }
 

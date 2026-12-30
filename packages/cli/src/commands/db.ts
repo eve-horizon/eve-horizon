@@ -7,7 +7,7 @@ import { renderTable } from '../lib/format';
 import { readFileSync, readdirSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { resolve as resolvePath, join, dirname } from 'node:path';
 import { applyMigrations, listMigrations, resetSchema } from '@eve/migrate';
-import type { DbExtensionsResponse } from '@eve/shared';
+import { BYTES_PER_GB, formatManagedDbStorage, type DbExtensionsResponse } from '@eve/shared';
 import postgres from 'postgres';
 
 const MIGRATION_REGEX = /^(\d{14})_([a-z0-9_]+)\.sql$/;
@@ -491,10 +491,8 @@ async function executeSqlDirect(
   });
 
   try {
-    return await db.begin(async (tx) => {
-      if (!allowWrite) {
-        await tx.unsafe('SET TRANSACTION READ ONLY');
-      }
+    // Said either way: a managed database at its storage size is read-only by default.
+    return await db.begin(allowWrite ? 'read write' : 'read only', async (tx) => {
       const result = await tx.unsafe(sql, (params ?? []) as Parameters<typeof tx.unsafe>[1]);
       const rowCount = Array.isArray(result)
         ? result.length
@@ -871,6 +869,8 @@ async function handleStatus(
     console.log(`  Status:      ${tenant.status}`);
     console.log(`  DB Name:     ${tenant.db_name}`);
     console.log(`  Instance:    ${tenant.instance_id}`);
+    // An older platform does not measure.
+    if (tenant.storage_state) console.log(`  Storage:     ${describeStorage(tenant)}`);
     if (tenant.desired_class) {
       console.log(`  Scaling To:  ${tenant.desired_class}`);
     }
@@ -920,6 +920,23 @@ async function handleStatus(
     console.log(`  Created:     ${tenant.created_at}`);
     console.log(`  Updated:     ${tenant.updated_at}`);
   }
+}
+
+/** What the database holds beside its size, and what to do when writes have stopped. */
+function describeStorage(tenant: Record<string, unknown>): string {
+  const sizeGb = typeof tenant.storage_gb === 'number' ? tenant.storage_gb : null;
+  const usedBytes = typeof tenant.storage_used_bytes === 'number' ? tenant.storage_used_bytes : null;
+  const used = usedBytes === null ? 'not measured yet' : `${formatManagedDbStorage(usedBytes)} used`;
+  if (sizeGb === null) return `${used}, no size declared`;
+  const line = usedBytes === null
+    ? `${sizeGb} Gi, ${used}`
+    : `${used} of ${sizeGb} Gi (${Math.floor((usedBytes / (sizeGb * BYTES_PER_GB)) * 100)}%)`;
+  if (tenant.storage_state === 'full') {
+    return `${line}. FULL: new writes are stopped, reading goes on. ` +
+      'Raise x-eve.managed.storage and deploy, or clear space with "eve db sql --write"';
+  }
+  if (tenant.storage_state === 'warning') return `${line}. Nearly full: new writes stop at 100%`;
+  return line;
 }
 
 async function handleRotateCredentials(

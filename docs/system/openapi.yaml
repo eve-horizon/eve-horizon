@@ -22868,6 +22868,10 @@ components:
                     - conditions
                   additionalProperties: false
                   nullable: true
+                warnings:
+                  type: array
+                  items:
+                    type: string
               required:
                 - env_id
                 - state

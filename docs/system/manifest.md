@@ -417,6 +417,7 @@ services:
         class: db.p1
         engine: postgres
         engine_version: "16"
+        storage: 40Gi
         extensions: [pg_trgm, citext]
         roles:
           - name: app
@@ -427,6 +428,13 @@ services:
 
 Notes:
 - `class` controls the managed DB tier (`db.p1`, `db.p2`, `db.p3`).
+- `storage` is optional: how much the database may hold, a whole number of `Gi`
+  above 0. A size the server has no room for is refused at deploy, before
+  anything changes. The owner is warned at 80%; at the size new writes stop and
+  reading goes on, until space is cleared or the size is raised. Without it,
+  nothing is held to a size. It is one size for every environment, so it is
+  refused under `environments.<env>.overrides`. See
+  [Storage size](db.md#storage-size).
 - Provisioning happens on first deploy for an environment.
 - Use `eve db status --env <name>` to view provisioning state.
 - Other services may reference managed values with `${managed.<service>.<field>}`
@@ -503,6 +511,7 @@ roles:
 | `${managed.<service>.username}` | Owner login |
 | `${managed.<service>.password}` | Owner password |
 | `${managed.<service>.extensions}` | Comma-separated declared extensions |
+| `${managed.<service>.storage_gb}` | The size the database is held to, in Gi as a whole number, e.g. `40`; empty when it has none. It is `storage`, but for a smaller one the database has outgrown |
 | `${managed.<service>.roles.<name>.url}` | Connection URL for the declared role |
 | `${managed.<service>.roles.<name>.username}` | Role login |
 | `${managed.<service>.roles.<name>.password}` | Role password |

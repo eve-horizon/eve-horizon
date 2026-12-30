@@ -1099,6 +1099,7 @@ export class EnvironmentsService {
           desiredReplicas: number;
           conditions: Array<{ type: string; status: string; message?: string }>;
         };
+        warnings?: string[];
       };
       return {
         env_id: parsed.envId ?? envId,
@@ -1114,6 +1115,7 @@ export class EnvironmentsService {
               conditions: parsed.k8sStatus.conditions ?? [],
             }
           : null,
+        ...(parsed.warnings ? { warnings: parsed.warnings } : {}),
       };
     } catch {
       return null;
@@ -1122,7 +1124,7 @@ export class EnvironmentsService {
 
   private buildDeploymentWarnings(status: DeploymentStatus | null): string[] {
     if (!status) return [];
-    const warnings: string[] = [];
+    const warnings: string[] = [...(status.warnings ?? [])];
     if (status.state !== 'ready') {
       warnings.push(`Deployment state: ${status.state}`);
     }

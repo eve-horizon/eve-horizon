@@ -112,6 +112,7 @@ services:
         class: db.p1
         engine: postgres
         engine_version: "16"
+        storage: 40Gi
         extensions: [pg_trgm, citext]
         roles:
           - name: app
@@ -138,8 +139,9 @@ Notes:
 - Use `eve db status` to confirm tenant readiness before relying on managed values.
 - Managed values can be referenced in env vars via `${managed.<service>.<field>}`.
   Fields: `url` (verbatim owner URL), `host`, `port`, `database`, `username`,
-  `password`, `extensions`, and `roles.<name>.url|username|password` for declared
-  roles.
+  `password`, `extensions`, `storage_gb` (the size it is held to as a whole
+  number, empty when there is none), and `roles.<name>.url|username|password` for
+  declared roles.
 - Plain declarable extensions are `postgis`, `pgvector`, `pg_trgm`, `btree_gist`, `hstore`, and `citext`.
 - Eve installs a tenant's extensions as its platform login, inside the tenant's
   database and into `public`, which the tenant can write once it has the
@@ -161,7 +163,8 @@ Notes:
   created.
 - A tenant's database and login are named after its environment, so an
   environment has one managed database. A deploy whose manifest declares more
-  than one `managed_db` service fails before any tenant is made. The
+  than one `managed_db` service, or gives the one there is another name, fails
+  before any tenant is made. The
   reconciler refuses to provision a tenant whose database or login another
   tenant, not yet fully deleted, already holds (`name_in_use`), before it
   touches either. It also refuses a declared role whose login another tenant
@@ -235,6 +238,167 @@ and each login's with its class limit. Where a tenant is near either, scale
 it to a larger class (`eve db scale`) before the deploy. A database that
 already has a limit (set by hand, or by its owner) keeps it: the start-up
 pass sets one only where there is none, and never raises or lowers one.
+
+`eve db scale --class <class>` changes the class and these limits with it. A
+limit that is the old class's becomes the new one's; any other was set by an
+operator, and stays. The class must be offered by an available instance on the
+server the database is on (an instance row for each class: on the seeded one,
+`EVE_MANAGED_DB_SEED_CLASSES`), since a scale does not move data. When it is
+not, the command is refused with the reason. When another transaction holds
+the database's settings, the database stays at its class, in use, and `eve db
+status` shows `lock_timeout`: scale it again. A deploy does not change the
+class of an existing database, and takes the backup defaults from the
+manifest's `class`, so change it there too.
+
+### Storage size
+
+`x-eve.managed.storage: 40Gi` is how much the database may hold: a whole
+number of `Gi`, above 0. It is the size of the whole database on disk, indexes
+and dead rows included (`pg_database_size`). A database that declares none is
+measured and never held to anything; a class's own storage figure is not
+applied. Each environment of a project has its own database, and each gets the
+size in the manifest: one under `environments.<env>.overrides` is refused.
+
+**At deploy**, before anything of the database changes, a first size or a
+larger one is refused when
+
+- its server has less free, saying how much (see [the
+  operator](#what-a-server-has-to-give) below);
+- it is no more than the database holds already; or
+- it is a first size, and the database has not been measured yet. Deploy again
+  in a minute.
+
+A smaller size that the database has outgrown is not refused: the database
+keeps the size it has, the deploy goes on, and its output says so. So an app
+can go back to an earlier release. A deploy made once there is less in the
+database lowers it. A size that has not changed is never refused.
+
+**While it runs**, the reconciler measures every database on each beat (30
+seconds by default, `EVE_MANAGED_DB_RECONCILER_CRON`) with one catalog query.
+`eve db status` shows what is used beside the size. The log and an
+[event](events.md#managed-database-storage-events) of the project say when it
+
+| Reaches | What happens |
+|---|---|
+| 80% | `system.db.storage.warning`. Nothing else changes |
+| 100% | `system.db.storage.full`. New writes stop, and reading goes on |
+| Below 100% again | `system.db.storage.resumed`. Writes come back by themselves |
+
+After it has been full, writes come back once it is 5% below its size (or 512
+Mi, when that is less), so that a vacuum does not switch them on and off. A
+size that is raised counts at once, and the deploy that raises it lets writes
+back before it goes on.
+
+An instance that does not answer is left until the next beat. So is a database
+whose settings another transaction holds for more than two seconds (its
+owner's own `ALTER DATABASE`, not yet committed): writes stop, or come back,
+on the first beat after it ends.
+
+**How writes stop.** PostgreSQL has no quota for a database. Eve runs `ALTER
+DATABASE ... SET default_transaction_read_only = on` as its platform login, so
+every login's transactions are read-only unless they say otherwise. The app
+sees `cannot execute INSERT in a read-only transaction` (SQLSTATE `25006`).
+None of the tenant's grants change.
+
+A session reads that default when it starts. So Eve ends the owner's and the
+declared roles' sessions that are older than the change, a connection pool's
+included: at once when they are idle, or are writing as the database fills
+(what they had not committed is undone), and once idle when they are reading.
+The same happens when writes come back. To the app it is a short restart of
+the database (`57P01`): a pool must open a new connection when it loses one,
+and a statement sent in that moment is lost, so an app should try again.
+To see and end a declared role's sessions Eve's platform login has to be a
+member of that role. It is one for that moment only, in a transaction that is
+rolled back.
+
+What an app cannot do while its database is full:
+
+- `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, and any `CREATE`, `ALTER` or `DROP`;
+- `CREATE TEMP TABLE`, `SELECT ... FOR UPDATE` and `nextval()`, though they
+  look like reading.
+
+**Clearing space.** `eve db sql --write`, `eve db migrate`, `eve db reset` and
+`eve db restore` still write to a full database, and so does the platform's
+`migrate` image. Anything else must ask, with `BEGIN READ WRITE`, or, for a
+client built on libpq, `PGOPTIONS='-c default_transaction_read_only=off'`.
+
+`DROP TABLE` and `TRUNCATE` give the space back at once. `DELETE` does not:
+the rows' space is used again by that table, and the database stays its size
+until the table is written anew. Through `eve db sql --write` that is `CLUSTER
+<table> USING <index>`; `VACUUM FULL` does the same, but not inside the
+transaction `eve db` uses. Both need room for a second copy of the table
+while they run, which the database's size does not refuse them. Both keep
+rows that a transaction still open in the database may read, and do not say
+so: if the size has not gone down, end the long read and run it again.
+
+**What it does not stop.** This is a default, not a wall. It stops an app that
+has grown, or a load gone wrong. It does not stop someone who means to go on:
+
+- any login can open a transaction `READ WRITE`, or turn the default off for
+  its own session or role;
+- the owner can take the setting off the database (Eve puts it back on the
+  next beat, and ends the sessions that slipped in);
+- a session that calls itself `eve-platform`, as Eve's own do, is not ended;
+- a database can pass its size by what is written between two beats.
+
+PostgreSQL gives nothing firmer that leaves both reading and the owner's right
+to clear space in place. `eve db status` and `GET
+/admin/managed-db/instances` go on showing what is used, over the size too, so
+leave the server's disk some room to spare.
+
+**An owner's own read-only default.** A database with a size should not use
+`default_transaction_read_only` on the database for its own ends: Eve turns it
+off when there is room. Without a size it is the owner's, and Eve leaves it.
+It is no freeze, though: `eve db sql --write`, migrations and restores write
+to such a database all the same.
+
+**A database left read-only** with no size, after a rollback done out of order
+say, has two ways out:
+
+- declare a size it fits in and deploy, give Eve a minute to turn the default
+  off, then take the size off again and deploy; or
+- run `ALTER DATABASE "<db_name>" RESET default_transaction_read_only` with
+  `eve db sql --write`, and restart the app, whose open connections keep the
+  old default. An older release's `--write` is refused there: use a client of
+  your own, as the owner, with the `PGOPTIONS` above.
+
+#### What a server has to give
+
+The operator says how much of a server's disk is for managed databases:
+
+- for the platform's own server (the seeded `local` instance),
+  `EVE_MANAGED_DB_LOCAL_STORAGE_GB` on the **orchestrator**, a whole number of
+  GB (1024³ bytes, as `Gi`). It is read at start-up, also for an instance
+  seeded long ago; taking it away takes the limit away;
+- for an instance registered through the admin API, `storage_gb` in its
+  `capacity_json`, beside `max_tenants`: a whole number above 0, not text.
+  Any other is refused, and one already there is logged as an error when the
+  orchestrator starts, for it counts as nothing set.
+
+What is free is that number less what each managed database on the server
+takes: its size, or what it held when last measured, when that is more or it
+has no size. The server is one host and port, however many instance rows
+(classes) it has.
+
+It does not count the platform's own database, write-ahead logs, temporary
+files or anything else on the disk. Take those off first, and leave some room.
+
+**When the operator has set nothing, a size is kept, measured and held to, and
+never refused for lack of room.**
+
+**Rollback.** A release before this one measures nothing, and does not lift
+what this one set: a full database would stay read-only by default. So take
+the sizes away first, in Eve's own database:
+
+1. Run `UPDATE managed_db_tenants SET storage_gb = NULL, storage_measured_at =
+   NULL;` while this release still runs, and deploy nothing meanwhile.
+2. Wait until no row has `storage_state = 'full'`: a beat or two.
+3. Roll back. An older release ignores `storage` in a manifest.
+
+When this release runs again, the next deploy of each environment gives its
+database the size in its manifest. Step 1 matters for that too: an older
+release that destroys a database and makes it anew keeps the row, and a size
+left in it.
 
 ### Roles
 
@@ -400,7 +564,10 @@ not apply to them) and applies before the first query, and any of the three in
 of anything they create or grant in a tenant database
 (`CREATE EXTENSION ... SCHEMA "public"`, `GRANT ... IN SCHEMA "public"`).
 Connections made with a tenant's own credentials (apps, `eve db`, snapshots and
-restores) keep the database's own settings.
+restores) keep the database's own settings, but for one: a write through
+`eve db` and a restore ask for a transaction that may write, so they work on a
+database that is [full](#storage-size). They go by the application name
+`eve-platform`.
 
 ## Admin APIs (Managed DB Instances)
 
@@ -411,6 +578,10 @@ GET  /admin/managed-db/instances
 POST /admin/managed-db/instances
 GET  /admin/managed-db/instances/:id
 ```
+
+`capacity_json` holds an instance's limits: `max_tenants`, and `storage_gb`,
+[what its server has to give](#what-a-server-has-to-give). The list shows
+`storage_gb` and `storage_committed_bytes`, what is taken of it.
 
 Project/env tenant endpoints:
 
