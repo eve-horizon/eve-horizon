@@ -49,6 +49,11 @@ attempt logs. Script steps use the persisted `script_timeout_seconds`; action
 run steps use `action.timeout_seconds` or `action.timeout` before falling back
 to job hints.
 
+`action: { type: job }` runs a service with `role: job` for as long as
+`action.timeout_seconds` or `action.timeout` says, or 300 seconds without one. A
+long step needs no output to stay alive: the worker logs every five minutes that
+it still runs. Its own output is logged when it ends.
+
 Commands in script steps, `action: { type: run }` and legacy pipeline-run
 `run` steps start from an allowlisted environment (`PATH`, `HOME`, locale,
 proxy and CA settings, `EVE_API_URL`, job and env context), not the worker's
