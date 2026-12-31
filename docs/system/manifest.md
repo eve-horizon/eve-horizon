@@ -60,7 +60,12 @@ services:
 
   migrate:
     image: flyway/flyway:10
-    command: -url=jdbc:postgresql://db:5432/app -user=app -password=${secret.DB_PASSWORD} -locations=filesystem:/migrations migrate
+    command: [migrate]
+    environment:
+      FLYWAY_URL: jdbc:postgresql://db:5432/app
+      FLYWAY_USER: app
+      FLYWAY_PASSWORD: ${secret.DB_PASSWORD}
+      FLYWAY_LOCATIONS: filesystem:/migrations
     volumes:
       - ./db/migrations:/migrations:ro
     depends_on:
@@ -568,6 +573,8 @@ services:
 | `build` | Build context + optional `dockerfile` |
 | `environment` | Env var map |
 | `ports` | Container ports (Compose-style entries allowed) |
+| `command` | What the container runs in place of the image's own command, in a long-running service and in a `role: job` alike. A list goes to the image's entrypoint as its arguments. A string without an `entrypoint` is run by `/bin/sh -c`, which replaces the image's entrypoint. `${secret.X}` and `${managed.X}` are not filled in here: put them in `environment` and read them from there |
+| `entrypoint` | Replaces the image's entrypoint. A string `command` beside it is one argument |
 | `depends_on` | Dependency ordering with health conditions |
 | `healthcheck` | Docker-style health checks |
 | `x-eve` | Eve extensions (see below) |
@@ -879,6 +886,26 @@ healthcheck:
   retries: 3
   start_period: 10s
 ```
+
+`test` is a command, as in Docker, and it is asked twice in every interval:
+once for readiness and once for liveness. **Write it as above and nothing is
+started.** Eve asks the service over HTTP from outside the container, and the
+image needs no `curl`. The answer has to be 200 to 399.
+
+These are asked over HTTP:
+
+- `curl` on `http://localhost:<port>/<path>`, with nothing but flags without a
+  value between them. What comes after the address is not looked at.
+- `curl -f` or `wget` on `127.0.0.1`, and any other plain `curl -f` or `wget` on
+  `localhost`, when the port is one of the service's `ports` and the command
+  does nothing else. `|| exit 1` after it is fine.
+
+The service has to listen on more than `127.0.0.1` for it.
+
+Anything else is a new process in the container each time, such as
+`node -e "fetch(...)"` or a request with a header. For a request that
+is worth avoiding, so `eve project sync` warns of it. A small program such as
+`pg_isready` is the right check for what has no HTTP address.
 
 ### Dependencies
 

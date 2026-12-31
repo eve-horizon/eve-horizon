@@ -909,3 +909,4 @@ export const ManifestSchema: z.ZodType<Manifest, z.ZodTypeDef, unknown> =
 // ---------------------------------------------------------------------------
 export * from '../lib/manifest-accessors.js';
 export * from '../lib/manifest-coherence.js';
+export * from '../lib/healthcheck.js';
