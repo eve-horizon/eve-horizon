@@ -101,7 +101,11 @@ Recovery paths:
 - `recoverAttemptStartupTimeouts`: fails accepted attempts that never emitted
   `lifecycle_harness_start` within the startup window.
 - `recoverStaleRunningAttempts`: watchdog that fails attempts that exceed
-  timeout/grace or remain idle past stale thresholds.
+  timeout/grace or remain idle past stale thresholds. The timeout is the one
+  that the step's manifest gives it (`script.timeout`, and `action.timeout` of a
+  `run` or a `job`), or `hints.timeout_seconds`, or 1800 seconds. A job service's output is logged
+  when it ends, so the worker logs every five minutes that it still runs: one
+  that logs nothing has lost its worker.
 - `recoverOrphanedJobs` (startup): resets orphaned active jobs from previous
   orchestrator instances and releases gate locks.
 
@@ -115,8 +119,9 @@ Key settings:
 - `EVE_ORCH_ATTEMPT_INIT_TIMEOUT_SECONDS` (default `300`): claim-to-runtime-acceptance bound.
 - `EVE_ORCH_ATTEMPT_STARTUP_TIMEOUT_SECONDS` (default `600`): runtime-acceptance-to-harness-start bound.
 - `EVE_ORCH_STALE_RUNNING_SECONDS` (default `900`): minimum runtime before idle-stale recovery.
-- `EVE_ORCH_STALE_IDLE_SECONDS` (default `900`): required no-progress window for idle-stale recovery.
-- `EVE_ORCH_TIMEOUT_GRACE_SECONDS` (default `30`): extra grace after `hints.timeout_seconds`.
+- `EVE_ORCH_STALE_IDLE_SECONDS` (default `900`): required no-progress window for idle-stale recovery. Keep it
+  above 300, or a job service that is still running looks idle.
+- `EVE_ORCH_TIMEOUT_GRACE_SECONDS` (default `30`): extra grace after the attempt's timeout.
 - `EVE_ORCH_ATTEMPT_STALE_MINUTES` (default `5`): startup orphan recovery cutoff.
 
 Watchdog failures complete the running attempt, mark the job failed, emit

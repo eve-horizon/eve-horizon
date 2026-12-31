@@ -21,7 +21,7 @@ import {
   readRepoFiles,
   RepoFileError,
   loadConfig,
-  type Healthcheck,
+  httpHealthcheck,
   type ManagedDbTrustInput,
   type Manifest,
   type Service,
@@ -137,7 +137,7 @@ import { K8sOperationError } from './k8s-error.js';
  */
 interface K8sProbe {
   exec?: { command: string[] };
-  httpGet?: { path: string; port: number; scheme?: 'HTTP' | 'HTTPS' };
+  httpGet?: { path: string; port: number; scheme?: 'HTTP' | 'HTTPS'; httpHeaders?: Array<{ name: string; value: string }> };
   tcpSocket?: { port: number };
   initialDelaySeconds?: number;
   periodSeconds?: number;
@@ -1052,6 +1052,12 @@ export class DeployerService {
       podSecurity === 'strict' && podSecurityPlan ? podSecurityPlan.level : 'restricted',
     );
 
+    // And the account that a keyless bucket is granted to: the pod waits for it for ever.
+    const serviceAccount = this.objectStoreProvisioner.buildObjectStoreServiceAccount(objectStorePlan);
+    if (serviceAccount) {
+      await this.k8sService.applyManifest(namespace, yaml.stringify(serviceAccount));
+    }
+
     // The run's own Secret, removed when the run ends.
     const hasJobSecret = Object.keys(sealed.data).length > 0;
     if (hasJobSecret) {
@@ -1454,9 +1460,12 @@ export class DeployerService {
                 (() => {
                   const containerPorts = ports.map(port => ({ containerPort: port }));
                   const resources = this.resolveServiceResources(service);
+                  const { command, args } = this.resolveServiceCommand(service);
                   const container: Record<string, any> = {
                     name,
                     image,
+                    command: command ?? undefined,
+                    args: args ?? undefined,
                     ports: containerPorts.length > 0 ? containerPorts : undefined,
                     env: finalEnvEntries.length > 0 ? finalEnvEntries : undefined,
                     volumeMounts: allVolumeMounts.length > 0 ? allVolumeMounts : undefined,
@@ -1465,7 +1474,7 @@ export class DeployerService {
                   };
 
                   // Add readiness/liveness probes from healthcheck config
-                  const probe = this.healthcheckToK8sProbe(service.healthcheck);
+                  const probe = this.healthcheckToK8sProbe(service);
                   if (probe) {
                     container.readinessProbe = probe;
                     container.livenessProbe = {
@@ -3090,7 +3099,10 @@ export class DeployerService {
 
   private normalizeStringArray(value: unknown): string[] | null {
     if (Array.isArray(value)) {
-      const entries = value.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0);
+      const entries = value
+        .filter((entry) => ['string', 'number', 'boolean'].includes(typeof entry))
+        .map(String)
+        .filter((entry) => entry.length > 0);
       return entries.length > 0 ? entries : null;
     }
     if (typeof value === 'string' && value.trim().length > 0) {
@@ -3895,82 +3907,29 @@ export class DeployerService {
 
   /**
    * Convert Docker-compose style healthcheck to K8s readinessProbe.
-   * Supports CMD and CMD-SHELL formats.
-   *
-   * Special handling for curl commands: converts to native K8s httpGet probes
-   * since containers often don't have curl installed.
+   * Supports CMD and CMD-SHELL formats. One that only asks the service over
+   * HTTP becomes a native httpGet probe (`httpHealthcheck`): nothing is started
+   * in the container, which often has no curl.
    */
-  private healthcheckToK8sProbe(healthcheck: Healthcheck | undefined): K8sProbe | undefined {
+  private healthcheckToK8sProbe(service: Service): K8sProbe | undefined {
+    const healthcheck = service.healthcheck;
     if (!healthcheck?.test) return undefined;
 
-    const test = Array.isArray(healthcheck.test)
+    const [type, ...args] = Array.isArray(healthcheck.test)
       ? healthcheck.test
       : ['CMD-SHELL', healthcheck.test];
+    if (type !== 'CMD' && type !== 'CMD-SHELL') return undefined;
 
-    const [type, ...args] = test;
-
-    if (type === 'CMD' || type === 'CMD-SHELL') {
-      // Detect curl commands and convert to native httpGet probe
-      const httpMatch = this.parseCurlHealthcheck(args, type);
-      if (httpMatch) {
-        return {
-          httpGet: {
-            path: httpMatch.path,
-            port: httpMatch.port,
-            scheme: httpMatch.scheme,
-          },
-          initialDelaySeconds: this.parseDuration(healthcheck.start_period) ?? 0,
-          periodSeconds: this.parseDuration(healthcheck.interval) ?? 10,
-          timeoutSeconds: this.parseDuration(healthcheck.timeout) ?? 5,
-          failureThreshold: healthcheck.retries ?? 3,
-        };
-      }
-
-      // Fall back to exec probe for non-curl commands
-      return {
-        exec: {
-          command: type === 'CMD-SHELL'
-            ? ['/bin/sh', '-c', args.join(' ')]
-            : args,
-        },
-        initialDelaySeconds: this.parseDuration(healthcheck.start_period) ?? 0,
-        periodSeconds: this.parseDuration(healthcheck.interval) ?? 10,
-        timeoutSeconds: this.parseDuration(healthcheck.timeout) ?? 5,
-        failureThreshold: healthcheck.retries ?? 3,
-      };
-    }
-
-    return undefined;
-  }
-
-  /**
-   * Parse curl healthcheck commands and extract HTTP endpoint details.
-   * Returns null if the command is not a curl command.
-   *
-   * Supports formats like:
-   *   curl -f http://localhost:3000/health
-   *   curl --fail http://localhost:3000/health
-   *   curl -sf http://localhost:3000/health
-   */
-  private parseCurlHealthcheck(
-    args: string[],
-    type: string,
-  ): { scheme: 'HTTP' | 'HTTPS'; path: string; port: number } | null {
-    const cmdString = type === 'CMD-SHELL' ? args.join(' ') : args.join(' ');
-
-    // Match curl commands targeting localhost
-    // Handles: curl -f http://localhost:3000/health, curl --fail --silent https://localhost:8080/
-    const curlMatch = cmdString.match(
-      /curl\s+(?:[-]+\w+\s+)*(https?):\/\/localhost:(\d+)(\/[^\s]*)?/i,
-    );
-
-    if (!curlMatch) return null;
-
-    const scheme = curlMatch[1].toUpperCase() as 'HTTP' | 'HTTPS';
-    const port = parseInt(curlMatch[2], 10);
-    const path = curlMatch[3] || '/';
-
-    return { scheme, path, port };
+    const http = httpHealthcheck(service);
+    return {
+      ...(http
+        ? { httpGet: { path: http.path, port: http.port, scheme: http.scheme, httpHeaders: [{ name: 'Host', value: http.host }] } }
+        : { exec: { command: type === 'CMD-SHELL' ? ['/bin/sh', '-c', args.join(' ')] : args } }),
+      initialDelaySeconds: this.parseDuration(healthcheck.start_period) ?? 0,
+      periodSeconds: this.parseDuration(healthcheck.interval) ?? 10,
+      timeoutSeconds: this.parseDuration(healthcheck.timeout) ?? 5,
+      failureThreshold: healthcheck.retries ?? 3,
+    };
   }
 
   /**

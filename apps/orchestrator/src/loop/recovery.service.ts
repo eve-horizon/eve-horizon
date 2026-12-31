@@ -5,6 +5,7 @@ import {
   type Db,
 } from '@eve/db';
 import type { ConcurrencyLimiter } from './concurrency-limiter';
+import { resolveWorkerPollTimeoutMs } from './job-timeout';
 
 export function readPositiveInt(value: string | undefined, fallback: number): number {
   const parsed = Number.parseInt(value ?? '', 10);
@@ -451,12 +452,13 @@ export class RecoveryService {
       job_id: string;
       started_at: Date;
       last_log_at: Date;
-      timeout_seconds: number;
+      script_timeout_seconds: number | null;
       project_id: string;
       run_id: string | null;
       step_name: string | null;
       execution_type: string | null;
       action_type: string | null;
+      action_input: Record<string, unknown> | null;
       hints: Record<string, unknown> | null;
       parent_id: string | null;
     }[]>`
@@ -465,16 +467,13 @@ export class RecoveryService {
         a.job_id,
         a.started_at,
         COALESCE(MAX(el.created_at), a.started_at) as last_log_at,
-        CASE
-          WHEN (j.hints->>'timeout_seconds') ~ '^[0-9]+$'
-            THEN (j.hints->>'timeout_seconds')::int
-          ELSE 1800
-        END as timeout_seconds,
+        j.script_timeout_seconds,
         j.project_id,
         j.run_id,
         j.step_name,
         j.execution_type,
         j.action_type,
+        j.action_input,
         j.hints,
         j.parent_id
       FROM job_attempts a
@@ -491,6 +490,8 @@ export class RecoveryService {
         j.step_name,
         j.execution_type,
         j.action_type,
+        j.action_input,
+        j.script_timeout_seconds,
         j.hints,
         j.parent_id
     `;
@@ -504,7 +505,7 @@ export class RecoveryService {
         const health = evaluateRunningAttemptHealth({
           startedAt: candidate.started_at,
           lastLogAt: candidate.last_log_at,
-          timeoutSeconds: candidate.timeout_seconds,
+          timeoutSeconds: resolveWorkerPollTimeoutMs(candidate, candidate.execution_type ?? 'agent') / 1000,
           timeoutGraceSeconds,
           staleRunningSeconds,
           staleIdleSeconds,

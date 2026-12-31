@@ -821,7 +821,9 @@ changes the app contract, so `auto` never picks it unless the worker sets
 `EVE_GKE_WORKLOAD_IDENTITY_POOL`
 (`projects/<number>/locations/global/workloadIdentityPools/<project-id>.svc.id.goog`)
 and a native GCS storage client (`EVE_STORAGE_BACKEND=gcs` without HMAC keys)
-whose identity may get and set IAM on app buckets. Design:
+whose identity may get and set IAM on app buckets. It also has to be allowed to
+write `serviceaccounts` in the app namespaces, which the shipped
+`eve-worker-tenant` role does not allow. Design:
 [app-object-bucket-gcp-workload-identity-plan.md](../plans/app-object-bucket-gcp-workload-identity-plan.md).
 
 Provisioned buckets are tracked in the `storage_buckets` table and shown by

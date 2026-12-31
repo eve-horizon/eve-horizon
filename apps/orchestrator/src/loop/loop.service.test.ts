@@ -126,6 +126,14 @@ describe('resolveWorkerPollTimeoutMs', () => {
 
     expect(resolveWorkerPollTimeoutMs(job({ action_type: 'deploy' }), 'action')).toBe(1_800_000);
   });
+
+  it('waits longer than a job service may take, which is its timeout for what it depends on and again to run', () => {
+    expect(resolveWorkerPollTimeoutMs(job({ action_type: 'job', action_input: { timeout: 3600 } }), 'action')).toBe(7_260_000);
+    expect(resolveWorkerPollTimeoutMs(job({ action_type: 'job', action_input: { timeout_seconds: 3600, timeout: 60 } }), 'action')).toBe(7_260_000);
+    // Never less than one with no timeout of its own.
+    expect(resolveWorkerPollTimeoutMs(job({ action_type: 'job', action_input: { timeout: 60 } }), 'action')).toBe(1_800_000);
+    expect(resolveWorkerPollTimeoutMs(job({ action_type: 'job', action_input: null }), 'action')).toBe(1_800_000);
+  });
 });
 
 describe('evaluateRunningAttemptHealth', () => {

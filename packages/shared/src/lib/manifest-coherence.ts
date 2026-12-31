@@ -9,9 +9,11 @@
  */
 import type { Manifest } from '../schemas/manifest.js';
 import { isFreeEmailDomain } from '../schemas/manifest.js';
+import { healthcheckRunsForUrl } from './healthcheck.js';
 import {
   getBuildableServicesWithDefaults,
   getManifestAuthConfig,
+  getServicesFromManifest,
   getServicesWithBuildButNoImage,
   hasUsableRegistry,
 } from './manifest-accessors.js';
@@ -281,6 +283,31 @@ export function analyzeManifestCoherence(manifest: Manifest): ManifestCoherenceW
       warnings.push({
         code: 'domain_signup_too_many_domains',
         message: `domain_signup declares ${ds.domains.length} domains. The recommended soft cap is 25; consider splitting into multiple apps.`,
+        severity: 'warning',
+      });
+    }
+  }
+
+  for (const [name, service] of Object.entries(getServicesFromManifest(manifest) ?? {})) {
+    if (!service || typeof service !== 'object') continue;
+
+    // 7. Health checks that start a program to ask their own service over HTTP
+    const url = healthcheckRunsForUrl(service);
+    if (url) {
+      const asked = url.replace(/127\.0\.0\.1/, 'localhost');
+      warnings.push({
+        code: 'healthcheck_starts_program',
+        message: `Service "${name}" has a health check that starts a program in the container twice in every interval. Write it as \`["CMD", "curl", "-f", "${asked}"]\` and it is asked over HTTP: nothing is started, and the image needs no curl. The service has to listen on more than 127.0.0.1.`,
+        severity: 'warning',
+      });
+    }
+
+    // 8. A string command, which a shell runs in place of the image's entrypoint
+    const { command, entrypoint } = service as Record<string, unknown>;
+    if (typeof command === 'string' && command.trim() && !entrypoint && (service['x-eve'] ?? service.x_eve)?.role !== 'job') {
+      warnings.push({
+        code: 'command_replaces_entrypoint',
+        message: `Service "${name}" has a \`command\` that is one string, so \`/bin/sh -c\` runs it in place of the image's entrypoint. To keep the entrypoint, write the command as a list. To replace it on purpose, add \`entrypoint: ["/bin/sh", "-c"]\`.`,
         severity: 'warning',
       });
     }

@@ -149,6 +149,14 @@ interface ActionInput {
   force_rebuild?: boolean;
 }
 
+/**
+ * How often a job service that is still running is logged. Its own output is
+ * logged when it ends, and the orchestrator's watchdog takes an attempt that
+ * logs nothing for EVE_ORCH_STALE_IDLE_SECONDS (15 minutes) for one whose
+ * worker is gone.
+ */
+const JOB_STILL_RUNNING_MS = 5 * 60_000;
+
 function resolveRunTimeoutSeconds(
   input: ActionInput,
   job: { hints?: Record<string, unknown> | null } | null,
@@ -1076,6 +1084,14 @@ export class ActionExecutorService {
         }
       }
 
+      const startedAt = Date.now();
+      const stillRunning = setInterval(() => {
+        const minutes = Math.round((Date.now() - startedAt) / 60_000);
+        this.appendLog(attemptId, 'status', {
+          message: `Job service ${input.service} is still running after ${minutes} minutes`,
+          timestamp: new Date().toISOString(),
+        }).catch((err) => this.logger.warn(`Could not log that ${input.service} is still running: ${err}`));
+      }, JOB_STILL_RUNNING_MS);
       const result = await this.deployer.runJobService({
         projectId,
         envName: input.env_name,
@@ -1087,7 +1103,7 @@ export class ActionExecutorService {
         imageTag,
         timeoutSeconds,
         repoPath: workspace ?? undefined,
-      });
+      }).finally(() => clearInterval(stillRunning));
 
       if (result.logs) {
         await this.appendLog(attemptId, 'output', {

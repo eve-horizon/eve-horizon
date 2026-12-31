@@ -39,7 +39,6 @@ import {
   type RateCardV1,
   type HarnessProfileSource,
   type AccessBindingScope,
-  readPositiveTimeoutSeconds,
   parseWorkerUrlMapping,
   apiPath,
   OutboundUrlError,
@@ -94,7 +93,10 @@ import { ConcurrencyLimiter } from './concurrency-limiter';
 import { ConcurrencyTuner, TunerConfig } from './concurrency-tuner';
 import { resolveRequiredJobGates } from './job-gates';
 import { holdJobOrgData, withoutOrgData } from './job-org-data';
+import { resolveWorkerPollTimeoutMs } from './job-timeout';
 import { readPositiveInt, RecoveryService } from './recovery.service';
+
+export { resolveWorkerPollTimeoutMs } from './job-timeout';
 
 export {
   evaluateAttemptInitHealth,
@@ -113,30 +115,6 @@ export const JOB_READY_CHANNEL = 'eve_job_ready';
 function readPositiveNumber(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
   return value;
-}
-
-export function resolveWorkerPollTimeoutMs(job: Job, executionType: string): number {
-  const hintTimeoutSeconds = readPositiveTimeoutSeconds(job.hints?.timeout_seconds);
-
-  if (executionType === 'script') {
-    const scriptTimeoutSeconds =
-      readPositiveTimeoutSeconds(job.script_timeout_seconds) ??
-      hintTimeoutSeconds ??
-      1800;
-    return scriptTimeoutSeconds * 1000 + 60_000;
-  }
-
-  if (executionType === 'action' && job.action_type === 'run') {
-    const actionInput = job.action_input ?? {};
-    const actionTimeoutSeconds =
-      readPositiveTimeoutSeconds(actionInput.timeout_seconds) ??
-      readPositiveTimeoutSeconds(actionInput.timeout) ??
-      hintTimeoutSeconds ??
-      1800;
-    return actionTimeoutSeconds * 1000 + 60_000;
-  }
-
-  return (hintTimeoutSeconds ?? 1800) * 1000;
 }
 
 export function ticksForIntervalMs(loopIntervalMs: number, targetIntervalMs: number): number {

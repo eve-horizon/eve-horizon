@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import yaml from 'yaml';
 import type { Service } from '@eve/shared';
 import { createAppCredentialProvisioners } from '../app-credential-provisioner/factory.js';
 import {
@@ -7,6 +8,18 @@ import {
 } from '../app-credential-provisioner/gcp-workload-identity.js';
 import { BucketProvisioner } from '../bucket-provisioner.js';
 import { DeployerService } from '../deployer.service.js';
+
+vi.mock('@eve/db', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@eve/db')>()),
+  governingSecurityProfile: vi.fn(async () => 'legacy'),
+}));
+
+vi.mock('@eve/shared', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@eve/shared')>()),
+  loadConfig: () => ({ EVE_API_URL: 'http://api.eve.test', EVE_DEFAULT_DOMAIN: '', EVE_COMPUTE_MODEL: 'k3s' }),
+  resolveProjectSecrets: vi.fn(async () => ({ resolved: true, secrets: [], error: null })),
+  mintServiceToken: vi.fn(async () => ({ access_token: 'token' })),
+}));
 
 const POOL = 'projects/123456789012/locations/global/workloadIdentityPools/acme-eve-prod.svc.id.goog';
 const NAMESPACE = 'eve-acme-media-prod';
@@ -233,6 +246,52 @@ describe('DeployerService workload-identity object-store binding', () => {
     ]);
     expect((deployer as any).buildPodAnnotations({ objectStorePlan: plan, serviceName: 'api' }))
       .toEqual({ 'eve.app_bucket_binding_hash': plan.binding.bindingHash });
+  });
+
+  it('makes the account before a job service that runs as it, for the env may never have been deployed', async () => {
+    const { deployer, k8s } = setup();
+    const steps: string[] = [];
+    const cluster = Object.assign(k8s, {
+      createNamespace: vi.fn(),
+      applyManifest: vi.fn(async (_namespace: string, manifest: string) => {
+        const doc = yaml.parse(manifest);
+        steps.push(`apply ${doc.kind} ${doc.metadata.name}`);
+      }),
+      runJob: vi.fn(async (_namespace: string, job: any) => {
+        steps.push(`run as ${job.spec.template.spec.serviceAccountName}`);
+        return { jobName: job.metadata.name, success: true, exitCode: 0, logs: null };
+      }),
+    });
+    Object.assign(deployer as any, {
+      k8sService: cluster,
+      logger: { warn: vi.fn(), log: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      environments: { findByProjectAndName: vi.fn().mockResolvedValue({ id: scope.envId, project_id: scope.projectId, namespace: NAMESPACE, name: 'prod', overrides_json: null }) },
+      projects: { findById: vi.fn().mockResolvedValue({ id: scope.projectId, org_id: scope.orgId, slug: 'media', repo_url: null }) },
+      orgs: { findById: vi.fn().mockResolvedValue({ id: scope.orgId, slug: 'acme' }) },
+    });
+    for (const [method, value] of [
+      ['ensureImagePullSecret', null],
+      ['waitForJobDependencies', undefined],
+      ['resolveManagedDbTenants', { managedValues: new Map(), trustInputs: [] }],
+      ['applyEgressPolicies', undefined],
+      ['lowerPodSecurityEnforceForJob', undefined],
+    ] as const) {
+      vi.spyOn(deployer as any, method).mockResolvedValue(value as never);
+    }
+    const run = (service: Record<string, unknown>) => deployer.runJobService({
+      projectId: scope.projectId,
+      envName: 'prod',
+      manifestYaml: yaml.stringify({ services: { backup: { image: 'app:1', ...service } } }),
+      serviceName: 'backup',
+      attemptId: 'attempt_12345678',
+    });
+
+    await run({ 'x-eve': { role: 'job', object_store: { isolation: 'workload-identity', buckets: [{ name: 'uploads' }] } } });
+    expect(steps.filter((step) => !step.startsWith('apply Secret'))).toEqual([`apply ServiceAccount ${SERVICE_ACCOUNT}`, `run as ${SERVICE_ACCOUNT}`]);
+
+    steps.length = 0;
+    await run({ 'x-eve': { role: 'job' } });
+    expect(steps.filter((step) => !step.startsWith('apply Secret'))).toEqual(['run as undefined']);
   });
 
   const row = (name: string, extra: Record<string, unknown> = {}) => ({
